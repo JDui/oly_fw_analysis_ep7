@@ -8,9 +8,10 @@ import ep7_single_dr_candidate as builder
 from ep7_highlight_gamma import target_table_source
 
 
-def build(prefix, baseline, out, release=None, *, rec_hdr=False):
+def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=False):
+    rec_hdr = rec_hdr or flash_drive
     if release is None:
-        release = '032' if rec_hdr else '023'
+        release = '033' if flash_drive else '032' if rec_hdr else '023'
     if len(release) != 3 or not release.isascii() or not release.isdigit():
         raise ValueError('release must be three ASCII digits')
     image = (baseline / builder.IMAGE_NAME).read_bytes()
@@ -24,7 +25,7 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False):
     recipe.stem = 'EP7HL-NONINSTALLABLE'
     recipe.native['ep7dr_stock_version_set_text_unresolved'] = 0x60d4c9df
     recipe.native['_ep7h_refresh'] = symbols['_ep7h_refresh']
-    recipe.table_source = target_table_source
+    recipe.generated_headers['single_dr_gamma_tables.inc'] = target_table_source
     recipe.calls = [row for row in recipe.calls if row[2] == 'ui_factory']
     recipe.calls += [
         (0x60d7f271, 'dd6ed7fcfff018', 'version_body', 0xf0, 24),
@@ -49,6 +50,9 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False):
         import ep7_rec_hdr_patch
         recipe.defines.append(f'-DEP7HL_REC_RELEASE_SUFFIX=u"{release}"')
         ep7_rec_hdr_patch.configure(recipe, image)
+    if flash_drive:
+        import ep7_flash_drive_patch
+        ep7_flash_drive_patch.configure(recipe, image)
     # Reuse exact already-installed owner seams, including both converters.
     for bridge, helper in (
             ('capture_sample', 'capture_sample'), ('capture_clone', 'capture_clone'),
@@ -94,6 +98,10 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False):
                                    focus='use current focus',
                                    scope='P/A/S/M', body_status_symbol='_ep7rec_status',
                                    installable=False))
+    if flash_drive:
+        report['flash_drive'] = dict(trigger='physical built-in flash',
+                                     flash_up='silent drive to anti-shock single',
+                                     flash_down='restore selected drive from the native settings bank')
     builder.save(out / 'report.json', report)
     return output
 
@@ -106,9 +114,11 @@ if __name__ == '__main__':
     parser.add_argument('--prefix', required=True)
     parser.add_argument('--baseline', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--release', help='BODY version suffix (023, or 032 with --rec-hdr)')
+    parser.add_argument('--release', help='three-digit BODY version suffix')
     parser.add_argument('--rec-hdr', action='store_true',
                         help='include the non-installable Rec HDR capture experiment')
+    parser.add_argument('--flash-drive', action='store_true',
+                        help='include built-in flash drive switching and Rec HDR')
     args = parser.parse_args()
     print(build(args.prefix, args.baseline.resolve(), args.out.resolve(), args.release,
-                rec_hdr=args.rec_hdr))
+                rec_hdr=args.rec_hdr, flash_drive=args.flash_drive))

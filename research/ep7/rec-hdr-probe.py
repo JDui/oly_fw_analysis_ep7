@@ -560,7 +560,8 @@ class Replay(UiMachine):
                 'unexpected native capture notification')
         self.regs.update(d0=0, pc=self.regs['mdr'])
 
-    def replay(self, target, *, mask=0, frame=0, stop=None, registers=None, mid=False):
+    def replay(self, target, *, mask=0, frame=0, stop=None, registers=None, mid=False,
+               service_limit=80):
         if mid:
             entry = target
         else:
@@ -569,7 +570,7 @@ class Replay(UiMachine):
         self.regs = dict(self.initial, pc=entry)
         self.regs.update(registers or {})
         stops = stop or (CALLER + 7,)
-        for _ in range(80):
+        for _ in range(service_limit):
             result = self.advance(stops[0], set(self.shells).union(stops))
             pc = self.regs['pc']
             if pc in stops:

@@ -128,23 +128,27 @@ def audit_overlay(baseline, candidate, tested, reference_package, stock, prefix,
 
 
 def runtime_evidence(args, build):
-    directory = args.tested
     names = ('replay.json', 'settings-probe.json', 'ui-probe-core0.json',
              'ui-probe-core1.json', 'version-probe.json')
+    paths = [args.tested / name for name in names]
     if args.rec_hdr:
         directory = args.build.resolve()
         probes = (('rec-hdr-probe.py', 'rec-hdr-replay.json'),
                   ('highlight-version-probe.py', 'version-probe.json'))
-        names = tuple(name for _, name in probes)
+        paths = [directory / name for _, name in probes]
         for script, name in probes:
             print(f"{build['release']}: replaying {script} on the final build", flush=True)
             subprocess.run([sys.executable, '-B', str(ROOT/'research/ep7'/script),
                             '--candidate', str(directory), '--engine', str(args.engine.resolve()),
                             '--out', str(directory/name)], check=True, stdout=subprocess.DEVNULL)
+    if args.flash_drive:
+        # The overlay audit already compared the final image to this replay's candidate.
+        paths.append(args.tested / 'flash-drive-replay.json')
 
     evidence = {}
-    for name in names:
-        blob = (directory/name).read_bytes()
+    for path in paths:
+        name = path.name
+        blob = path.read_bytes()
         result = json.loads(blob)
         require(result['status'] == 'passed' and result['hash_checks_performed'] is False,
                 'runtime evidence failed: '+name)
@@ -162,9 +166,12 @@ def deliver(args):
     require(release not in ('024', '025', '026', '027', '028', '029'),
             '024 through 029 have known Rec HDR failures')
     require(release != '031', '031 has a confirmed S-AF Rec HDR regression')
+    require(args.flash_drive or release != '033', '033 needs --flash-drive')
+    args.rec_hdr = args.rec_hdr or args.flash_drive
     require(args.rec_hdr or release not in ('030', '032'), 'Rec HDR releases need --rec-hdr')
     require(not args.rec_hdr or release >= '032', 'current Rec HDR SD packaging requires 032 or later')
-    strategy = 'rec_hdr_lab' if args.rec_hdr else 'highlight_mapping_only'
+    strategy = ('rec_hdr_flash_drive' if args.flash_drive else
+                'rec_hdr_lab' if args.rec_hdr else 'highlight_mapping_only')
     require(tested['strategy'] == strategy, 'candidate strategy differs from the requested package')
     out = args.out.resolve()
     require(not out.exists(), 'delivery output must be new')
@@ -177,7 +184,7 @@ def deliver(args):
             'stock source/decoded main/container roundtrip differs')
     print(f'{release}: building {strategy} candidate', flush=True)
     build_highlight(args.prefix, args.baseline.resolve(), args.build.resolve(), release,
-                    rec_hdr=args.rec_hdr)
+                    rec_hdr=args.rec_hdr, flash_drive=args.flash_drive)
     data, build, audit = audit_overlay(args.baseline, args.build, args.tested,
                                       args.reference, stock, args.prefix, strategy=strategy)
     runtime = runtime_evidence(args, build)
@@ -222,6 +229,8 @@ def deliver(args):
         'single-dr-settings-candidate-probe.py')]
     if args.rec_hdr:
         inputs += [ROOT/'tools/ep7_rec_hdr_patch.py', ROOT/'research/ep7/rec-hdr-probe.py']
+    if args.flash_drive:
+        inputs += [ROOT/'tools/ep7_flash_drive_patch.py', ROOT/'research/ep7/flash-drive-probe.py']
     snapshot = args.build/'highlight-source-snapshot'
     for source in inputs:
         target = snapshot/source.relative_to(ROOT)
@@ -252,6 +261,8 @@ def deliver(args):
                                   'Full exposure, composition and cleanup on camera await validation.')
     else:
         manifest['raw_capture_path_unchanged'] = True
+    if args.flash_drive:
+        manifest['flash_drive'] = dict(build['flash_drive'], camera_verified=False)
     files = {manifest['install_file']:packed, manifest['stock_return_file']:raw,
              'README.md':(ROOT/f'docs/ep7/EXPERIMENTAL_SD_{release}.md').read_bytes(),
              'manifest.json':json_bytes(manifest), **evidence}
@@ -284,5 +295,7 @@ if __name__ == '__main__':
         parser.add_argument('--'+name,type=Path,required=True)
     parser.add_argument('--prefix',required=True)
     parser.add_argument('--rec-hdr', action='store_true', help='package a corrected Rec HDR candidate')
+    parser.add_argument('--flash-drive', action='store_true',
+                        help='package a flash-linked drive candidate with Rec HDR')
     args = parser.parse_args()
     print(json.dumps(deliver(args),indent=2))

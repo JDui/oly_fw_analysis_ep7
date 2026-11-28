@@ -133,7 +133,7 @@ def overlay_recipe():
     return SimpleNamespace(stem=STEM, modules=MODULES, defines=list(DEFINES), entry=ENTRY,
                            strategy=STRATEGY, native=dict(NATIVE), calls=list(CALLS),
                            jumps=list(JUMPS), pointers=list(POINTERS), literals=list(LITERALS),
-                           table_source=target_table_source)
+                           generated_headers={'single_dr_gamma_tables.inc': target_table_source})
 
 
 def build(prefix, baseline, out, *, recipe=None):
@@ -152,7 +152,8 @@ def build(prefix, baseline, out, *, recipe=None):
         raise ValueError('expected the existing build 015 decoded candidate and symbol map')
 
     out.mkdir(parents=True, exist_ok=True)
-    (out / 'single_dr_gamma_tables.inc').write_text(recipe.table_source(image), encoding='ascii')
+    for name, generate in recipe.generated_headers.items():
+        (out / name).write_text(generate(image), encoding='ascii')
     gcc_include = subprocess.check_output([prefix + 'gcc', '-print-file-name=include'],
                                           text=True).strip()
     common = ['-mno-setlb', '-mno-liw']
