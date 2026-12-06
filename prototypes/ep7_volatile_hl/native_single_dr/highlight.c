@@ -1,6 +1,15 @@
-/* Rendering-only transport, following the already installed 015 H/L owners.
- * There are no exposure tickets, sensor writes or forced capture failures. */
+/* Rendering settings follow the already installed 015 H/L owners. */
 #include "single_dr.h"
+
+#ifdef EP7DR_AREA_DR
+enum {
+    GRADATION_AUTO = 2,
+    CAPTURE_GRADATION = 24018,
+    COMPACT_GRADATION = 2108,
+    COMPACT_HDR = 2116,
+    JOB_GRADATION = 36 + 5524,
+};
+#endif
 
 static uint32_t capture_levels[25];
 static uint32_t live_levels[5];
@@ -88,6 +97,13 @@ void ep7dr_highlight_capture_sample(uintptr_t owner)
     }
     const volatile unsigned char *p = (const volatile unsigned char *)owner;
     sample_level(1, row, p[24053], p[24083]);
+#ifdef EP7DR_AREA_DR
+    /* Capture properties are populated after the controller submits exposure.
+     * Set the native per-shot field before any development pass reads it. */
+    volatile uint16_t *gradation = (volatile uint16_t *)(owner + CAPTURE_GRADATION);
+    if (*row && !*gradation && !p[24020] && !p[24050] && !p[24134] && !p[24799])
+        *gradation = GRADATION_AUTO;
+#endif
 }
 
 void ep7dr_highlight_capture_clone(uintptr_t destination, uintptr_t source)
@@ -102,8 +118,17 @@ void ep7dr_highlight_capture_clone(uintptr_t destination, uintptr_t source)
 static void job_level(unsigned path, uintptr_t job, const uint32_t *row)
 {
     if (job) {
+#ifdef EP7DR_AREA_DR
+        unsigned code = row ? 0x20u : 0x60u;
+        if (row && *row) {
+            const volatile uint8_t *gradation = (const volatile uint8_t *)(job + JOB_GRADATION);
+            code = *gradation == GRADATION_AUTO ? 0x41u : 0xa0u;
+        }
+        ep7dr_highlight_observe(path, 1, code);
+#else
         *(volatile uint32_t *)(job + EP7DR_JOB_TRAILER) = row ? *row : 0;
         ep7dr_highlight_observe(path, 1, row ? 0x20u | *row : 0x60u);
+#endif
     }
 }
 
@@ -129,6 +154,17 @@ void ep7dr_highlight_live_to_job(uintptr_t owner, uintptr_t job)
 {
     job_level(0, job, live_row(owner));
 }
+
+#ifdef EP7DR_AREA_DR
+void ep7dr_area_live_compact(uintptr_t owner, volatile uint8_t *compact)
+{
+    const uint32_t *row = live_row(owner);
+    /* The caller owns this per-frame compact record on its stack. The native
+     * setter consumes it before queuing development and building requests. */
+    if (row && *row && !compact[COMPACT_GRADATION] && !compact[COMPACT_HDR])
+        compact[COMPACT_GRADATION] = GRADATION_AUTO;
+}
+#endif
 
 /* Uninstalled legacy capture-key veneers remain in the shared settings object.
  * They have no call sites in the rendering candidate and always defer. */

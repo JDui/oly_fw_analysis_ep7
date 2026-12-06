@@ -144,6 +144,8 @@ def runtime_evidence(args, build):
     if args.flash_drive:
         # The overlay audit already compared the final image to this replay's candidate.
         paths.append(args.tested / 'flash-drive-replay.json')
+    if args.area_dr:
+        paths.extend(args.tested / name for name in ('area-dr-replay.json', 'area-dr-ui.json'))
 
     evidence = {}
     for path in paths:
@@ -166,6 +168,10 @@ def deliver(args):
     require(release not in ('024', '025', '026', '027', '028', '029'),
             '024 through 029 have known Rec HDR failures')
     require(release != '031', '031 has a confirmed S-AF Rec HDR regression')
+    require(args.area_dr == bool(tested.get('area_dynamic_range')),
+            'candidate dynamic range mode differs from the requested package')
+    require(args.area_dr or release != '034', '034 needs --area-dr')
+    args.flash_drive = args.flash_drive or args.area_dr
     require(args.flash_drive or release != '033', '033 needs --flash-drive')
     args.rec_hdr = args.rec_hdr or args.flash_drive
     require(args.rec_hdr or release not in ('030', '032'), 'Rec HDR releases need --rec-hdr')
@@ -184,7 +190,7 @@ def deliver(args):
             'stock source/decoded main/container roundtrip differs')
     print(f'{release}: building {strategy} candidate', flush=True)
     build_highlight(args.prefix, args.baseline.resolve(), args.build.resolve(), release,
-                    rec_hdr=args.rec_hdr, flash_drive=args.flash_drive)
+                    rec_hdr=args.rec_hdr, flash_drive=args.flash_drive, area_dr=args.area_dr)
     data, build, audit = audit_overlay(args.baseline, args.build, args.tested,
                                       args.reference, stock, args.prefix, strategy=strategy)
     runtime = runtime_evidence(args, build)
@@ -231,6 +237,8 @@ def deliver(args):
         inputs += [ROOT/'tools/ep7_rec_hdr_patch.py', ROOT/'research/ep7/rec-hdr-probe.py']
     if args.flash_drive:
         inputs += [ROOT/'tools/ep7_flash_drive_patch.py', ROOT/'research/ep7/flash-drive-probe.py']
+    if args.area_dr:
+        inputs.append(ROOT/'research/ep7/area-dr-probe.py')
     snapshot = args.build/'highlight-source-snapshot'
     for source in inputs:
         target = snapshot/source.relative_to(ROOT)
@@ -263,6 +271,8 @@ def deliver(args):
         manifest['raw_capture_path_unchanged'] = True
     if args.flash_drive:
         manifest['flash_drive'] = dict(build['flash_drive'], camera_verified=False)
+    if args.area_dr:
+        manifest['area_dynamic_range'] = build['area_dynamic_range']
     files = {manifest['install_file']:packed, manifest['stock_return_file']:raw,
              'README.md':(ROOT/f'docs/ep7/EXPERIMENTAL_SD_{release}.md').read_bytes(),
              'manifest.json':json_bytes(manifest), **evidence}
@@ -297,5 +307,7 @@ if __name__ == '__main__':
     parser.add_argument('--rec-hdr', action='store_true', help='package a corrected Rec HDR candidate')
     parser.add_argument('--flash-drive', action='store_true',
                         help='package a flash-linked drive candidate with Rec HDR')
+    parser.add_argument('--area-dr', action='store_true',
+                        help='package the Auto Gradation candidate with 033 capture features')
     args = parser.parse_args()
     print(json.dumps(deliver(args),indent=2))

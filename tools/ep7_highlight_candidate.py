@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build HDR200/400 from 015, optionally with the Rec HDR laboratory overlay."""
+"""Build the E-P7 dynamic range and optional Rec HDR overlays from 015."""
 import argparse
 import json
 from pathlib import Path
@@ -8,10 +8,11 @@ import ep7_single_dr_candidate as builder
 from ep7_highlight_gamma import target_table_source
 
 
-def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=False):
+def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=False, area_dr=False):
+    flash_drive = flash_drive or area_dr
     rec_hdr = rec_hdr or flash_drive
     if release is None:
-        release = '033' if flash_drive else '032' if rec_hdr else '023'
+        release = '034' if area_dr else '033' if flash_drive else '032' if rec_hdr else '023'
     if len(release) != 3 or not release.isascii() or not release.isdigit():
         raise ValueError('release must be three ASCII digits')
     image = (baseline / builder.IMAGE_NAME).read_bytes()
@@ -25,7 +26,14 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
     recipe.stem = 'EP7HL-NONINSTALLABLE'
     recipe.native['ep7dr_stock_version_set_text_unresolved'] = 0x60d4c9df
     recipe.native['_ep7h_refresh'] = symbols['_ep7h_refresh']
-    recipe.generated_headers['single_dr_gamma_tables.inc'] = target_table_source
+    if area_dr:
+        recipe.modules = ('settings', 'ui', 'highlight', 'area_dr', 'version')
+        recipe.defines.append('-DEP7DR_AREA_DR')
+        recipe.entry = 'ep7dr_area_live_compact_bridge'
+        recipe.literals.clear()  # The 015 job layout already contains native gradation.
+        recipe.generated_headers.clear()
+    else:
+        recipe.generated_headers['single_dr_gamma_tables.inc'] = target_table_source
     recipe.calls = [row for row in recipe.calls if row[2] == 'ui_factory']
     recipe.calls += [
         (0x60d7f271, 'dd6ed7fcfff018', 'version_body', 0xf0, 24),
@@ -39,13 +47,16 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
         new=struct.pack('<8H',new_x,145,width,40,new_x+40,145,width,40)
         recipe.literals += [(address,old.hex(),new.hex())]
     recipe.jumps = [row for row in recipe.jumps
-                    if row[2].startswith(('bank_', 'ui_')) or row[2] == 'gamma']
+                    if row[2].startswith(('bank_', 'ui_')) or (not area_dr and row[2] == 'gamma')]
     # 622484fa is a persistent session latch, not a busy flag. Observe both
     # complete native routines, including callbacks outside the inner copy.
     recipe.jumps += [
         (0x602b35a4, '87fca9fa842462', 'bank_session_enter'),
         (0x602b36d7, '00fc82fa842462', 'bank_session_leave'),
     ]
+    if area_dr:
+        recipe.native['ep7dr_015_live_setter_bridge'] = symbols['ep7h_live_to_job_bridge']
+        recipe.jumps.append((0x603119bb, 'dcf46ddbffcbcb', 'area_live_compact'))
     if rec_hdr:
         import ep7_rec_hdr_patch
         recipe.defines.append(f'-DEP7HL_REC_RELEASE_SUFFIX=u"{release}"')
@@ -85,13 +96,20 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
                   hdr_unavailable_reason_codes=True,
                   persistent_session_latch_is_not_busy=True,
                   native_session_execution_observed=True,
-                  supported_picture_modes='COLOR1-4', borrowed_rgb_tuple_supported=True,
-                  hdr_pipeline_observation=True,
-                  color_request_types=[0,16], split_request_rejection_codes=True,
-                  highlight_shoulder_revision=3, rgb_variant_in_observations=True,
-                  color_source_qualifies_operation=True,
-                  color_refresh_after_hdr_edit=True, selector_bypass_observed=True,
+                  supported_picture_modes='COLOR1-4', hdr_pipeline_observation=True,
+                  color_refresh_after_hdr_edit=True,
                   release=release, displayed_body_version=f'1.1v{release}')
+    if area_dr:
+        report['area_dynamic_range'] = dict(
+            modes=['OFF', 'AUTO'], legacy_enabled_levels=[200, 400],
+            engine='E-P7 Auto Gradation (Shadow Adj)',
+            paths=['live_view', 'still_development'], applies_exposure_compensation=False,
+            pixel_effect_verified=False)
+    else:
+        report.update(borrowed_rgb_tuple_supported=True, color_request_types=[0, 16],
+                      split_request_rejection_codes=True, highlight_shoulder_revision=3,
+                      rgb_variant_in_observations=True, color_source_qualifies_operation=True,
+                      selector_bypass_observed=True)
     if rec_hdr:
         report.update(rec_hdr=dict(button_sid=48, function=473, native_recipe='HDR1', frames=4,
                                    request='native single capture', shutter='selected single drive',
@@ -119,6 +137,8 @@ if __name__ == '__main__':
                         help='include the non-installable Rec HDR capture experiment')
     parser.add_argument('--flash-drive', action='store_true',
                         help='include built-in flash drive switching and Rec HDR')
+    parser.add_argument('--area-dr', action='store_true',
+                        help='use Auto Gradation in COLOR, including the 033 capture features')
     args = parser.parse_args()
     print(build(args.prefix, args.baseline.resolve(), args.out.resolve(), args.release,
-                rec_hdr=args.rec_hdr, flash_drive=args.flash_drive))
+                rec_hdr=args.rec_hdr, flash_drive=args.flash_drive, area_dr=args.area_dr))

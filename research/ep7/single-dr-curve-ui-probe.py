@@ -28,6 +28,7 @@ variants.add_argument('--candidate', type=Path,
                       help='use a directly linked NON-INSTALLABLE candidate directory')
 args=parser.parse_args()
 mapping_only=False
+area_dr=False
 staged=args.staged or bool(args.candidate)
 experiment=args.experiment or staged
 
@@ -38,9 +39,13 @@ if args.candidate:
     report=json.loads((args.candidate/'report.json').read_text())
     assert report['status']=='NON-INSTALLABLE laboratory decoded image'
     mapping_only=report.get('strategy')=='highlight_mapping_only'
+    area_dr=bool(report.get('area_dynamic_range'))
     data=(args.candidate/report['image']).read_bytes()
 else:
     data=(baseline/'EP7HSL-NONINSTALLABLE.decoded-main.bin').read_bytes()
+observations=mapping_only or area_dr
+off_label='Area DR [OFF]    ' if area_dr else 'HDR [OFF] 200 400'
+unavailable_label='Area unavailable ' if area_dr else 'HDR unavailable: '
 m=OwnerMachine(data,engine)
 m.regions['cpu_id']=replace(m.regions['cpu_id'],data=struct.pack('<I',args.gui_core))
 m.configure({'_ep7_gcc_quarantine':0xdeadbeef,**{f'ep7_native_ui_owner_{s}_bridge':0xdeadbeef for s in ('cleanup','bulk','destructor')}})
@@ -435,7 +440,7 @@ def native_guide_from_published_record():
     trace.clear()
     call(0x60d7b6b3,mask=0xf0,frame=64,values={'a0':render})
     assert {0x60d7b7a8,0x60d7b7e4,0x60e85186} <= {point['pc'] for point in trace}
-    assert text==[(widgets+4*53,'HDR [OFF] 200 400'+(' V00 P00' if mapping_only else ''))]
+    assert text==[(widgets+4*53,off_label+(' V00 P00' if observations else ''))]
     assert visibility[widgets+4*52]==0 and visibility[widgets+4*53]==1
     for address in handlers:
         del m.boundaries[address]
@@ -455,7 +460,7 @@ if experiment:
     assert u16(child+222)==1 and properties[1088]==694 and not updates
     assert syms['experiment_draw']['address'] in entries and 0x60e27639 not in entries
     if args.candidate:
-        assert any(e.get('labels')==['HDR unavailable: 0008'] for e in events)
+        assert any(e.get('labels')==[unavailable_label+'0008'] for e in events)
         _,busy_events=event(0x9031,1)
         assert selected_level()==0 and not updates and not queued_callbacks
         m.write(0x62257b04,b'\0')
@@ -471,21 +476,21 @@ if experiment:
             previous=m.read(address,len(fixture))
             m.write(address,fixture)
             rendered=call(0x60e26ab0,values={'a0':VIEWER})['events']
-            assert any(e.get('labels')==['HDR unavailable: '+code] for e in rendered)
+            assert any(e.get('labels')==[unavailable_label+code] for e in rendered)
             m.write(address,previous)
         events=call(0x60e26ab0,values={'a0':VIEWER})['events']
     assert any(e['kind']=='render_properties' and e['tone_flags']==bytes(8).hex()
                for e in events)
     if staged:
-        assert any(e.get('labels')==['HDR [OFF] 200 400'+(' V00 P00' if mapping_only else '')] for e in events)
+        assert any(e.get('labels')==[off_label+(' V00 P00' if observations else '')] for e in events)
         native_guide_from_published_record()
-        if mapping_only:
+        if observations:
             # Both hexadecimal fields fit in the stock 26-code-unit guide,
             # including its terminating NUL; no extra widget or timer.
             word(linked['_observations']+8,0x42)
             word(linked['_observations']+20,0xa0)
             rendered=call(0x60e26ab0,values={'a0':VIEWER})['events']
-            assert any(e.get('labels')==['HDR [OFF] 200 400 V42 PA0'] for e in rendered)
+            assert any(e.get('labels')==[off_label+' V42 PA0'] for e in rendered)
             call(linked['_ep7dr_highlight_clear_observations'])
     entries,_=event(0x9015)
     assert m.word(HDR_OWNER)==child and not updates
@@ -495,7 +500,7 @@ if experiment:
     assert syms['experiment_touch']['address'] in entries and 0x60df0222 not in entries
     assert m.word(HDR_OWNER)==child and u16(child+222)==1 and not updates
 
-    for code,argument,level,iso,label in (
+    legacy_edits = (
             (0x9031,1,1,1792,'HDR OFF [200] 400'),
             (0x9032,0xffffffff,2,1792,'HDR OFF 200 [400]' if mapping_only else 'HDR OFF 200 [400] ISO800+'),
             (0x9031,1,2,2048,None),
@@ -503,14 +508,29 @@ if experiment:
             (0x9031,1,2,0,'HDR OFF 200 [400]' if mapping_only else 'HDR OFF 200 [400] N/A'),
             (0x9032,1,1,2048,'HDR OFF [200] 400'),
             (0x9032,1,0,2048,'HDR [OFF] 200 400'),
-            (0x9031,1,1,2048,'HDR OFF [200] 400')):
+            (0x9031,1,1,2048,'HDR OFF [200] 400'))
+    if area_dr:
+        auto_label = 'Area DR [AUTO]   '
+        word(ACTIVE + 4*(ACTIVE_PART + COLOR1_CELL), 0x445202fd)
+        m.regions['active_alias'] = replace(m.regions['active_alias'], data=m.regions['active'].data)
+        rendered = call(0x60e26ab0, values={'a0':VIEWER})['events']
+        assert any(e.get('labels') == [auto_label+' V00 P00'] for e in rendered)
+        edits = (
+            (0x9031,1,2,2048,None),  # The saved 400 value is already AUTO.
+            (0x9032,1,0,2048,off_label),
+            (0x9032,0xffffffff,1,0,auto_label),
+            (0x9031,1,1,0,None),
+        )
+    else:
+        edits = legacy_edits
+    for code,argument,level,iso,label in edits:
         raw_properties[0x810a]=iso
         entries,events=event(code,argument)
         assert {0x60def75a,0x60def91e}.isdisjoint(entries)
         assert selected_level()==level and not updates
         if staged:
             labels=[e['labels'] for e in events if e['kind']=='render_properties']
-            if mapping_only and label:
+            if observations and label:
                 label += ' V00 P00'
             assert labels==([[label]] if label else [])
 
@@ -578,6 +598,7 @@ if args.out:
     if args.candidate:
         assert m.read(0x622484fa,1)==b'\1'
     args.out.write_text(json.dumps(dict(status='passed',gui_core=args.gui_core,
+        area_dr_off_auto=area_dr, legacy_400_reads_as_auto=area_dr,
         native_info_cycle=True,native_typed_queue_executed=bool(args.gui_core),
         pending_capture_declined=bool(args.gui_core),native_render_text_boundary=True,
         busy_settings_do_not_hide_hdr_page=True,

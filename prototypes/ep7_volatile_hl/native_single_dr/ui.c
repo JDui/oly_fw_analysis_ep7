@@ -87,6 +87,23 @@ int ep7dr_ui_open(uintptr_t child)
            half(child + 222u) == 1u;
 }
 
+#ifdef EP7DR_AREA_DR
+#define CURVE_LEVEL_MAX 1
+#else
+#define CURVE_LEVEL_MAX 2
+#endif
+
+static int curve_level(int mode)
+{
+    int level = mode >= 0 ? ep7dr_display_level((uint32_t)mode) : -1;
+#ifdef EP7DR_AREA_DR
+    /* Both saved HDR strengths select the native automatic mode. */
+    if (level == 2)
+        level = 1;
+#endif
+    return level;
+}
+
 int ep7dr_ui_draw(uintptr_t viewer)
 {
     uintptr_t child = word(viewer + 392u);
@@ -96,14 +113,19 @@ int ep7dr_ui_draw(uintptr_t viewer)
     /* The stock viewer zeroes the whole record before this hook. Its type-5
      * guide stores a NUL-terminated UTF-16 string inline at offset 8. */
     static const uint16_t labels[8][26] = {
+#ifdef EP7DR_AREA_DR
+        [0] = u"Area DR [OFF]    ", [1] = u"Area DR [AUTO]   ",
+        [3] = u"Area unavailable 0000", [6] = u"Area DR [AUTO] N/A",
+#else
         u"HDR [OFF] 200 400", u"HDR OFF [200] 400", u"HDR OFF 200 [400]",
         u"HDR unavailable: 0000", u"HDR OFF [200] 400 ISO400+", u"HDR OFF 200 [400] ISO800+",
         u"HDR OFF [200] 400 N/A", u"HDR OFF 200 [400] N/A",
+#endif
     };
     int mode = curve_mode(child);
-    int level = mode >= 0 ? ep7dr_display_level((uint32_t)mode) : -1;
+    int level = curve_level(mode);
     unsigned label = 3;
-    if (level >= 0 && level <= 2) {
+    if (level >= 0 && level <= CURVE_LEVEL_MAX) {
         label = (unsigned)level;
         if (level > 0) {
             enum ep7dr_selection_status status = ep7dr_selection_status((uint32_t)mode, label);
@@ -121,7 +143,7 @@ int ep7dr_ui_draw(uintptr_t viewer)
     for (unsigned i = 0; i < sizeof labels[0] / sizeof labels[0][0]; ++i)
         guide[4u + i] = text[i];
 #ifdef EP7DR_HIGHLIGHT_MAPPING
-    if (label <= 2u) {
+    if (label <= CURVE_LEVEL_MAX) {
         for (unsigned path = 0; path < 2u; ++path) {
             unsigned at = 4u + 17u + 4u * path;
             uint32_t code = ep7dr_highlight_observation(path);
@@ -160,6 +182,10 @@ int ep7dr_ui_info(uintptr_t child)
     int mode = curve_mode(child);
     if (mode < 0)
         return 0;
+#ifdef EP7DR_AREA_DR
+    if (mode < 54 || (mode > 56 && mode != 64))
+        return 0;
+#endif
     ep7dr_ui_child = child;
     return 1;
 }
@@ -171,8 +197,8 @@ int ep7dr_ui_dial(uintptr_t child, int32_t step)
         return 0;
 
     int mode = curve_mode(child);
-    int level = mode >= 0 ? ep7dr_display_level((uint32_t)mode) : -1;
-    if (level < 0 || !step || (step > 0 && level == 2) ||
+    int level = curve_level(mode);
+    if (level < 0 || !step || (step > 0 && level == CURVE_LEVEL_MAX) ||
         (step < 0 && !level))
         return 1;
 
@@ -191,7 +217,7 @@ int ep7dr_ui_reset(uintptr_t child)
     if (!ep7dr_ui_open(child))
         return 0;
     int mode = curve_mode(child);
-    int level = mode >= 0 ? ep7dr_display_level((uint32_t)mode) : -1;
+    int level = curve_level(mode);
     if (level <= 0)
         return 1;
     if (!ep7dr_stage_level((uint32_t)mode, 0))

@@ -10,6 +10,8 @@ EP7HSL 基于奥林巴斯 E-P7 原厂 1.1（build 1100）固件，以最低限�
 
 **固件已经在实际 E-P7 机身上经过功能验证和稳定性测试，在已测试的场景中运行稳定。** Rec 四帧合成已在 030 上实拍成功。032 对 Rec 沿用现有焦点的修正已通过定向离线回放。033 的内置闪光灯快门联动已由用户在 E-P7 实机确认。[030 实机记录](docs/ep7/EXPERIMENTAL_SD_030.md) · [032 验证记录](docs/ep7/EXPERIMENTAL_SD_032.md) · [033 验收记录](docs/ep7/EXPERIMENTAL_SD_033.md)
 
+034 源码版在 COLOR 1–4 提供 **Area DR**，将 HDR200／HDR400 合并为 OFF／AUTO。用户已确认实拍效果。本页功能与安装步骤适用于下方的 033 下载包。[034 使用说明和验收记录](docs/ep7/EXPERIMENTAL_SD_034.md)
+
 ### 效果对比
 
 **上方是奥林巴斯原厂固件直出，下方是 EP7HSL 直出。** 看下图的灯罩和受光区域，下方保留了更多亮部过渡，暗处的人偶和包装也能看见细节。
@@ -66,6 +68,8 @@ EP7HSL 基于奥林巴斯 E-P7 原厂 1.1（build 1100）固件，以最低限�
 EP7HSL builds on stock Olympus E-P7 firmware 1.1 (build 1100). It improves straight-out-of-camera JPEGs with minimal changes to the original controls and workflow. Half-pressing the shutter still focuses, and fully pressing it still takes a single shot.
 
 **The firmware has undergone functional and stability testing on a physical E-P7 and ran reliably in the scenarios tested.** Rec four-frame capture was demonstrated on camera with 030. The 032 change to reuse the current focus passed targeted offline replay. A user confirmed the 033 built-in flash drive switching on an E-P7. [030 camera results](docs/ep7/EXPERIMENTAL_SD_030.md) · [032 validation record](docs/ep7/EXPERIMENTAL_SD_032.md) · [033 camera confirmation](docs/ep7/EXPERIMENTAL_SD_033.md)
+
+The 034 source build adds **Area DR** to COLOR 1–4 with OFF and AUTO in place of HDR200 and HDR400. The user confirmed the rendering on an E-P7. The guide on this page covers the 033 download below. [034 controls and camera results](docs/ep7/EXPERIMENTAL_SD_034.md)
 
 ### Image comparison
 
