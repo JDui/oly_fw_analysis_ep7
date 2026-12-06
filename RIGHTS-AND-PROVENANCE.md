@@ -9,6 +9,8 @@ Existing component licenses apply within their stated scope:
   [provenance](provenance/README.md).
 - The authored Value lettering derives from DejaVu Sans Condensed; its
   [font notice](LICENSES/DejaVu.txt) applies to that artwork, not the firmware.
+- E-P7 Rec 20M capture and record integration adapts Caduceus High Res under
+  [Apache 2.0](LICENSES/Apache-2.0.txt). See the [notice](prototypes/ep7_rec_handheld/NOTICE).
 
 The HSL source includes short displaced stock instructions at hook boundaries
 and small before/after byte edits. It does not include a firmware image or

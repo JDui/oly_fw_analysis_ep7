@@ -22,6 +22,7 @@ def configure(recipe, image):
 
     recipe.modules += ('rec_hdr',)
     recipe.strategy = 'rec_hdr_lab'
+    recipe.asm_defines['ep7rec_last_status'] = 14
     recipe.native.update({
         'ep7rec_native_get': 0x602CBC0A,
         'ep7rec_native_get_setting': 0x602AFA81,

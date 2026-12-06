@@ -52,7 +52,7 @@ def set_text(m):
     m.write(HOOK_RETURN,b'\xdf\xf0\x18'+b'\xcb'*5)
     m.regs.update(pc=HOOK_RETURN,d0=1)
 m.boundaries={0x60d7ef32:resolve,0x60d4c9df:set_text}
-status_symbol=report.get('rec_hdr',{}).get('body_status_symbol')
+status_symbol=(report.get('rec_handheld') or report.get('rec_hdr',{})).get('body_status_symbol')
 status_addr=None
 rec_labels='vKQDCMPTFSLW' if int(report['release'])>=28 else 'vKQDCMPTF'
 if int(report['release']) >= 29:
@@ -61,6 +61,8 @@ if int(report['release']) >= 30:
     rec_labels += 'U'
 if int(report['release']) >= 32:
     rec_labels += 'N'
+if report.get('rec_handheld'):
+    rec_labels += 'BJAX' + report['rec_handheld'].get('record_stage_labels', '')
 if status_symbol:
     symbols=json.loads((args.candidate/'symbols.json').read_text())
     status_addr=int(symbols[status_symbol]['address'],16)

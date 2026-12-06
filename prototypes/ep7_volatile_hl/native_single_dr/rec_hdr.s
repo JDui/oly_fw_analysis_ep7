@@ -240,7 +240,7 @@ ep7dr_rec_hdr_version_body_bridge:
  cmp 0x00000031,d0
  bne .Lbody_stock
  mov (_ep7rec_status),d0
- cmp 14,d0
+ cmp ep7rec_last_status,d0
  bhi .Lbody_default
  asl 4,d0
  mov _ep7rec_version_labels,a1

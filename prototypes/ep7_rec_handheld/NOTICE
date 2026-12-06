@@ -1,0 +1,11 @@
+E-P7 High Res capture and RAW record integration
+
+The capture, record and display code in camera.c, camera.s and progress.c adapts patches/high_res
+from Caduceus — firmware patches for the Olympus PEN E-P7, Copyright 2026
+cakelesscoder, licensed under the Apache License, Version 2.0.
+
+Source: https://github.com/cakelesscoder/caduceus-ep7/pull/75
+
+Changes link these routines directly into EP7HSL, scope the capture to Rec,
+use a neutral sensor offset, and merge at the sensor's native resolution.
+License text is provided in LICENSES/Apache-2.0.txt.

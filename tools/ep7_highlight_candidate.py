@@ -8,11 +8,14 @@ import ep7_single_dr_candidate as builder
 from ep7_highlight_gamma import target_table_source
 
 
-def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=False, area_dr=False):
+def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=False, area_dr=False,
+          rec_handheld=False):
+    area_dr = area_dr or rec_handheld
     flash_drive = flash_drive or area_dr
     rec_hdr = rec_hdr or flash_drive
     if release is None:
-        release = '034' if area_dr else '033' if flash_drive else '032' if rec_hdr else '023'
+        release = ('039' if rec_handheld else '034' if area_dr else '033' if flash_drive else
+                   '032' if rec_hdr else '023')
     if len(release) != 3 or not release.isascii() or not release.isdigit():
         raise ValueError('release must be three ASCII digits')
     image = (baseline / builder.IMAGE_NAME).read_bytes()
@@ -64,6 +67,10 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
     if flash_drive:
         import ep7_flash_drive_patch
         ep7_flash_drive_patch.configure(recipe, image)
+    if rec_handheld:
+        import ep7_rec_handheld_patch
+        ep7_rec_handheld_patch.configure(recipe, image)
+        recipe.native['_memset'] = symbols['_memset']
     # Reuse exact already-installed owner seams, including both converters.
     for bridge, helper in (
             ('capture_sample', 'capture_sample'), ('capture_clone', 'capture_clone'),
@@ -110,7 +117,15 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
                       split_request_rejection_codes=True, highlight_shoulder_revision=3,
                       rgb_variant_in_observations=True, color_source_qualifies_operation=True,
                       selector_bypass_observed=True)
-    if rec_hdr:
+    if rec_handheld:
+        report['rec_handheld'] = dict(button_sid=48, function=473, label='Handheld 20M',
+                                      native_frames=8, combined_frames_max=4,
+                                      shutter='temporary electronic burst from a single-shot drive',
+                                      quality='temporary RAW for the Rec shot', focus='use current focus',
+                                      scope='P/A/S/M, built-in flash closed', raw_geometry=[5200, 3904],
+                                      record_stage_labels='VEGHIYZO',
+                                      body_status_symbol='_ep7rec_status', installable=False)
+    elif rec_hdr:
         report.update(rec_hdr=dict(button_sid=48, function=473, native_recipe='HDR1', frames=4,
                                    request='native single capture', shutter='selected single drive',
                                    focus='use current focus',
@@ -139,6 +154,9 @@ if __name__ == '__main__':
                         help='include built-in flash drive switching and Rec HDR')
     parser.add_argument('--area-dr', action='store_true',
                         help='use Auto Gradation in COLOR, including the 033 capture features')
+    parser.add_argument('--rec-handheld', action='store_true',
+                        help='replace Rec HDR with the experimental 20 MP RAW stack')
     args = parser.parse_args()
     print(build(args.prefix, args.baseline.resolve(), args.out.resolve(), args.release,
-                rec_hdr=args.rec_hdr, flash_drive=args.flash_drive, area_dr=args.area_dr))
+                rec_hdr=args.rec_hdr, flash_drive=args.flash_drive, area_dr=args.area_dr,
+                rec_handheld=args.rec_handheld))

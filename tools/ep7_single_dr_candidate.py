@@ -133,6 +133,7 @@ def overlay_recipe():
     return SimpleNamespace(stem=STEM, modules=MODULES, defines=list(DEFINES), entry=ENTRY,
                            strategy=STRATEGY, native=dict(NATIVE), calls=list(CALLS),
                            jumps=list(JUMPS), pointers=list(POINTERS), literals=list(LITERALS),
+                           extra_sources=[], generated_assembly={}, asm_defines={},
                            generated_headers={'single_dr_gamma_tables.inc': target_table_source})
 
 
@@ -154,19 +155,24 @@ def build(prefix, baseline, out, *, recipe=None):
     out.mkdir(parents=True, exist_ok=True)
     for name, generate in recipe.generated_headers.items():
         (out / name).write_text(generate(image), encoding='ascii')
+    for name, generate in recipe.generated_assembly.items():
+        (out / name).write_text(generate(image), encoding='ascii')
     gcc_include = subprocess.check_output([prefix + 'gcc', '-print-file-name=include'],
                                           text=True).strip()
     common = ['-mno-setlb', '-mno-liw']
     c_flags = ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-ffreestanding',
                '-fno-builtin', '-fstack-usage', '-nostdinc', '-I' + str(INCLUDE),
                '-I' + gcc_include, '-I' + str(out), *recipe.defines]
+    asm_flags = [f'-Wa,--defsym,{key}={value}' for key, value in recipe.asm_defines.items()]
+    sources = [(source, ()) for source in sorted(SOURCE.iterdir())
+               if source.stem in recipe.modules and source.suffix in ('.c', '.s')]
+    sources.extend(recipe.extra_sources)
+    sources.extend((out / name, ()) for name in recipe.generated_assembly)
     objects = []
-    for source in sorted(SOURCE.iterdir()):
-        if source.stem not in recipe.modules or source.suffix not in ('.c', '.s'):
-            continue
+    for source, extra_flags in sources:
         obj = out / (source.name + '.o')
-        flags = c_flags if source.suffix == '.c' else []
-        subprocess.run([prefix + 'gcc', *common, *flags, '-c', str(source), '-o', str(obj)],
+        flags = c_flags if source.suffix == '.c' else asm_flags
+        subprocess.run([prefix + 'gcc', *common, *flags, *extra_flags, '-c', str(source), '-o', str(obj)],
                        check=True)
         objects.append(str(obj))
 

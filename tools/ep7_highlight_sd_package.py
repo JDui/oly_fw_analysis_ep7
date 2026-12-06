@@ -131,7 +131,15 @@ def runtime_evidence(args, build):
     names = ('replay.json', 'settings-probe.json', 'ui-probe-core0.json',
              'ui-probe-core1.json', 'version-probe.json')
     paths = [args.tested / name for name in names]
-    if args.rec_hdr:
+    if args.rec_handheld:
+        directory = args.build.resolve()
+        version = directory / 'version-probe.json'
+        subprocess.run([sys.executable, '-B', str(ROOT/'research/ep7/highlight-version-probe.py'),
+                        '--candidate', str(directory), '--engine', str(args.engine.resolve()),
+                        '--out', str(version)], check=True, stdout=subprocess.DEVNULL)
+        # audit_overlay already matched the entire tested and final images.
+        paths = [args.tested / 'rec-handheld-replay.json', version]
+    elif args.rec_hdr:
         directory = args.build.resolve()
         probes = (('rec-hdr-probe.py', 'rec-hdr-replay.json'),
                   ('highlight-version-probe.py', 'version-probe.json'))
@@ -141,10 +149,10 @@ def runtime_evidence(args, build):
             subprocess.run([sys.executable, '-B', str(ROOT/'research/ep7'/script),
                             '--candidate', str(directory), '--engine', str(args.engine.resolve()),
                             '--out', str(directory/name)], check=True, stdout=subprocess.DEVNULL)
-    if args.flash_drive:
+    if args.flash_drive and not args.rec_handheld:
         # The overlay audit already compared the final image to this replay's candidate.
         paths.append(args.tested / 'flash-drive-replay.json')
-    if args.area_dr:
+    if args.area_dr and not args.rec_handheld:
         paths.extend(args.tested / name for name in ('area-dr-replay.json', 'area-dr-ui.json'))
 
     evidence = {}
@@ -168,6 +176,11 @@ def deliver(args):
     require(release not in ('024', '025', '026', '027', '028', '029'),
             '024 through 029 have known Rec HDR failures')
     require(release != '031', '031 has a confirmed S-AF Rec HDR regression')
+    require(args.rec_handheld == bool(tested.get('rec_handheld')),
+            'candidate Rec mode differs from the requested package')
+    require(release not in ('035', '036', '037', '038', '039') or args.rec_handheld,
+            'handheld releases require --rec-handheld')
+    args.area_dr = args.area_dr or args.rec_handheld
     require(args.area_dr == bool(tested.get('area_dynamic_range')),
             'candidate dynamic range mode differs from the requested package')
     require(args.area_dr or release != '034', '034 needs --area-dr')
@@ -176,7 +189,7 @@ def deliver(args):
     args.rec_hdr = args.rec_hdr or args.flash_drive
     require(args.rec_hdr or release not in ('030', '032'), 'Rec HDR releases need --rec-hdr')
     require(not args.rec_hdr or release >= '032', 'current Rec HDR SD packaging requires 032 or later')
-    strategy = ('rec_hdr_flash_drive' if args.flash_drive else
+    strategy = ('rec_handheld_raw' if args.rec_handheld else 'rec_hdr_flash_drive' if args.flash_drive else
                 'rec_hdr_lab' if args.rec_hdr else 'highlight_mapping_only')
     require(tested['strategy'] == strategy, 'candidate strategy differs from the requested package')
     out = args.out.resolve()
@@ -190,7 +203,8 @@ def deliver(args):
             'stock source/decoded main/container roundtrip differs')
     print(f'{release}: building {strategy} candidate', flush=True)
     build_highlight(args.prefix, args.baseline.resolve(), args.build.resolve(), release,
-                    rec_hdr=args.rec_hdr, flash_drive=args.flash_drive, area_dr=args.area_dr)
+                    rec_hdr=args.rec_hdr, flash_drive=args.flash_drive, area_dr=args.area_dr,
+                    rec_handheld=args.rec_handheld)
     data, build, audit = audit_overlay(args.baseline, args.build, args.tested,
                                       args.reference, stock, args.prefix, strategy=strategy)
     runtime = runtime_evidence(args, build)
@@ -239,6 +253,10 @@ def deliver(args):
         inputs += [ROOT/'tools/ep7_flash_drive_patch.py', ROOT/'research/ep7/flash-drive-probe.py']
     if args.area_dr:
         inputs.append(ROOT/'research/ep7/area-dr-probe.py')
+    if args.rec_handheld:
+        inputs += [ROOT/'tools/ep7_rec_handheld_patch.py', ROOT/'research/ep7/rec-handheld-probe.py']
+        inputs += list((ROOT/'prototypes/ep7_rec_handheld').iterdir())
+        inputs.append(ROOT/'LICENSES/Apache-2.0.txt')
     snapshot = args.build/'highlight-source-snapshot'
     for source in inputs:
         target = snapshot/source.relative_to(ROOT)
@@ -261,7 +279,13 @@ def deliver(args):
                 'Native storage/backend/service successes are model boundaries; actual writes are trapped.',
                 'The stock return file needs a working updater and is not independent recovery.',
                 'Curve strength does not establish a measured EV or dynamic range improvement.'])
-    if args.rec_hdr:
+    if args.rec_handheld:
+        manifest['rec_handheld'] = {key: value for key, value in build['rec_handheld'].items()
+                                    if key not in ('installable', 'body_status_symbol')}
+        manifest['rec_handheld']['camera_capture_verified'] = False
+        manifest['limits'].append('Record replay models sensor buffers, Bayer merge results, compression and SD I/O. '
+                                  'Real 20 MP ORF output, processing time and capture recovery await camera validation.')
+    elif args.rec_hdr:
         manifest['rec_hdr'] = {key: build['rec_hdr'][key] for key in
                                ('button_sid', 'function', 'native_recipe', 'frames', 'shutter', 'focus', 'scope')}
         manifest['rec_hdr']['camera_capture_verified'] = False
@@ -276,6 +300,10 @@ def deliver(args):
     files = {manifest['install_file']:packed, manifest['stock_return_file']:raw,
              'README.md':(ROOT/f'docs/ep7/EXPERIMENTAL_SD_{release}.md').read_bytes(),
              'manifest.json':json_bytes(manifest), **evidence}
+    if args.rec_handheld:
+        for source in ('LICENSES/Apache-2.0.txt', 'prototypes/ep7_rec_handheld/NOTICE'):
+            path = ROOT/source
+            files[f'licenses/{path.name}'] = path.read_bytes()
     out.mkdir(parents=True)
     for name,blob in files.items():
         target = out/name
@@ -309,5 +337,6 @@ if __name__ == '__main__':
                         help='package a flash-linked drive candidate with Rec HDR')
     parser.add_argument('--area-dr', action='store_true',
                         help='package the Auto Gradation candidate with 033 capture features')
+    parser.add_argument('--rec-handheld', action='store_true', help='package the Rec 20 MP RAW trial')
     args = parser.parse_args()
     print(json.dumps(deliver(args),indent=2))

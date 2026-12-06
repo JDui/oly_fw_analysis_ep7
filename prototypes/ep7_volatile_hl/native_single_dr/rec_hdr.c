@@ -1,19 +1,30 @@
 #include <stdint.h>
 
+#ifdef EP7_REC_HANDHELD
+int ep7hr_arm(uint32_t owner);
+void ep7hr_disarm(uint32_t owner);
+uint32_t ep7hr_flash_is_up(void);
+#endif
+
 enum {
     BRACKET_FRAMES = 5,
+    IMAGE_QUALITY = 10,
     SCENE_PROGRAM = 24,
     FIRST_CURTAIN = 166,
     HDR_COMPOSITE = 600,
     ELECTRONIC_SHUTTER = 764,
     CONTINUOUS = 1487,
+    CONTINUOUS_SPEED = 1493,
     BRACKET_KIND = 1494,
+    CONTINUOUS_RECIPE = 1555,
     DRIVE = 3281,
     SINGLE_MECHANICAL = 0,
     SINGLE_ANTI_SHOCK = 12,
     SINGLE_SILENT = 30,
+    ATT_CONSECUTIVE = 1,
     ATT_CONTINUOUS = 8,
     ATT_HDR = 512,
+    ATT_PIXSHIFT = 16384,
     ATT_SILENT_BURST = 65536,
     HDR1 = 1,
     HDR_BRACKET = 4,
@@ -85,6 +96,20 @@ const uint16_t ep7rec_version_labels[][8] = {
     [REC_RELEASE_QUEUED] = u"1.1R" EP7HL_REC_RELEASE_SUFFIX,
     [REC_BURST_FINISHED] = u"1.1U" EP7HL_REC_RELEASE_SUFFIX,
     [REC_FOCUS_SKIPPED] = u"1.1N" EP7HL_REC_RELEASE_SUFFIX,
+#ifdef EP7_REC_HANDHELD
+    u"1.1B" EP7HL_REC_RELEASE_SUFFIX, /* Merging */
+    u"1.1J" EP7HL_REC_RELEASE_SUFFIX, /* Merged ORF saved */
+    u"1.1A" EP7HL_REC_RELEASE_SUFFIX, /* Fewer than two aligned frames */
+    u"1.1X" EP7HL_REC_RELEASE_SUFFIX, /* RAW or file service refused */
+    u"1.1V" EP7HL_REC_RELEASE_SUFFIX, /* Eighth take dispatched */
+    u"1.1E" EP7HL_REC_RELEASE_SUFFIX, /* Incomplete frame group */
+    u"1.1G" EP7HL_REC_RELEASE_SUFFIX, /* Reference job grouped */
+    u"1.1H" EP7HL_REC_RELEASE_SUFFIX, /* Reference ORF header unavailable or invalid */
+    u"1.1I" EP7HL_REC_RELEASE_SUFFIX, /* RAW recording queue timed out */
+    u"1.1Y" EP7HL_REC_RELEASE_SUFFIX, /* Reference path or close unavailable, or name collision */
+    u"1.1Z" EP7HL_REC_RELEASE_SUFFIX, /* Recording kind is outside the native cancel table */
+    u"1.1O" EP7HL_REC_RELEASE_SUFFIX, /* No memory for the reference file header */
+#endif
 };
 
 static int effective_settings_available(void)
@@ -118,9 +143,61 @@ static int selected_single_drive(uint32_t drive)
            (drive == SINGLE_SILENT && electronic == 1 && first_curtain == 0);
 }
 
+#ifdef EP7_REC_HANDHELD
+/* RAW plus the stock Silent H shutter/drive values for this request only. */
+static const struct {
+    uint16_t id, value;
+} handheld_settings[] = {
+    {IMAGE_QUALITY, 4},
+    {FIRST_CURTAIN, 0},
+    {ELECTRONIC_SHUTTER, 1},
+    {CONTINUOUS_SPEED, 2},
+    {CONTINUOUS_RECIPE, 1},
+    {CONTINUOUS, 1},
+};
+
+enum { HANDHELD_SETTINGS = sizeof(handheld_settings) / sizeof(handheld_settings[0]) };
+static uint32_t previous_settings[HANDHELD_SETTINGS];
+static unsigned overridden_settings;
+
+static int prepare_handheld_settings(void)
+{
+    for (unsigned i = 0; i < HANDHELD_SETTINGS; i++)
+        previous_settings[i] = ep7rec_get(handheld_settings[i].id);
+
+    for (unsigned i = 0; i < HANDHELD_SETTINGS; i++) {
+        unsigned id = handheld_settings[i].id;
+        unsigned value = handheld_settings[i].value;
+        if (previous_settings[i] == value)
+            continue;
+        overridden_settings |= 1u << i;
+        ep7rec_write_effective(id, value);
+        if (ep7rec_get(id) != value)
+            return 0;
+    }
+    return 1;
+}
+#endif
+
 static int restore_capture_settings(void)
 {
     /* Only undo the effective values owned by this request. */
+#ifdef EP7_REC_HANDHELD
+    for (unsigned i = HANDHELD_SETTINGS; i;) {
+        --i;
+        if (!(overridden_settings & (1u << i)))
+            continue;
+        unsigned id = handheld_settings[i].id;
+        unsigned value = handheld_settings[i].value;
+        if (ep7rec_get(id) == value) {
+            ep7rec_write_effective(id, previous_settings[i]);
+            if (ep7rec_get(id) == value)
+                continue;
+        }
+        overridden_settings &= ~(1u << i);
+    }
+    return overridden_settings == 0;
+#else
     if (ep7rec_get(CONTINUOUS) == 1)
         ep7rec_write_effective(CONTINUOUS, 0);
     if (ep7rec_get(HDR_COMPOSITE) == HDR1)
@@ -133,6 +210,7 @@ static int restore_capture_settings(void)
            ep7rec_get(HDR_COMPOSITE) != HDR1 &&
            ep7rec_get(BRACKET_KIND) != HDR_BRACKET &&
            ep7rec_get(BRACKET_FRAMES) != HDR1_FRAMES;
+#endif
 }
 
 static void queue_full_release(uint32_t owner)
@@ -160,8 +238,15 @@ void ep7rec_end(uint32_t owner)
     if (!effective_settings_available() || !restore_capture_settings())
         return;
 
+#ifdef EP7_REC_HANDHELD
+    ep7hr_disarm(owner);
+#endif
     ep7rec_owner = 0;
     ep7rec_publish_sequence(ep7rec_judge_sequence(owner));
+#ifdef EP7_REC_HANDHELD
+    if (ep7rec_status >= 15)
+        return;
+#endif
     ep7rec_status = REC_CLEANED;
 }
 
@@ -202,6 +287,21 @@ int ep7rec_begin(uint32_t owner, unsigned capture_state)
         return 0;
     }
 
+#ifdef EP7_REC_HANDHELD
+    if (ep7hr_flash_is_up() != 0 ||
+        ep7rec_get(CONTINUOUS_SPEED) != 0 || ep7rec_get(CONTINUOUS_RECIPE) != 0) {
+        ep7rec_status = REC_MODE;
+        return 0;
+    }
+    if (!ep7hr_arm(owner)) {
+        ep7rec_status = REC_BUSY;
+        return 0;
+    }
+    ep7rec_owner = owner;
+    if (prepare_handheld_settings()) {
+        uint32_t sequence = ep7rec_judge_sequence(owner);
+        if ((sequence & (ATT_HDR | ATT_PIXSHIFT | ATT_CONSECUTIVE)) == (ATT_PIXSHIFT | ATT_CONSECUTIVE)) {
+#else
     ep7rec_owner = owner;
     /* Stock single-drive rows clear 1487. JudgeSeqAtt only reads the HDR
      * recipe when 1487 is set, so enable it just for this Rec sequence. */
@@ -217,6 +317,7 @@ int ep7rec_begin(uint32_t owner, unsigned capture_state)
          * with that property intact, including for the electronic shutter. */
         uint32_t mask = ATT_HDR | ATT_CONTINUOUS | ATT_SILENT_BURST;
         if ((sequence & mask) == (ATT_HDR | ATT_CONTINUOUS)) {
+#endif
             ep7rec_publish_sequence(sequence);
             ep7rec_status = REC_TRIGGER;
             if (expected == READY_FINISH) {
@@ -231,8 +332,12 @@ int ep7rec_begin(uint32_t owner, unsigned capture_state)
     }
 
     ep7rec_status = REC_PROPERTIES;
-    if (restore_capture_settings())
+    if (restore_capture_settings()) {
+#ifdef EP7_REC_HANDHELD
+        ep7hr_disarm(owner);
+#endif
         ep7rec_owner = 0;
+    }
     return 0;
 }
 
@@ -255,6 +360,10 @@ void ep7rec_at_burst_limit(uint32_t owner)
     /* The next end-of-capture step rebuilds history from the event kind.
      * Resample the physical keys so it cannot rearm Rec's synthetic press. */
     release_rec_keys(owner);
+#ifdef EP7_REC_HANDHELD
+    if (ep7rec_status >= 15)
+        return;
+#endif
     ep7rec_status = REC_BURST_FINISHED;
 }
 
