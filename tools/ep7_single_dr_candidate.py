@@ -133,7 +133,7 @@ def overlay_recipe():
     return SimpleNamespace(stem=STEM, modules=MODULES, defines=list(DEFINES), entry=ENTRY,
                            strategy=STRATEGY, native=dict(NATIVE), calls=list(CALLS),
                            jumps=list(JUMPS), pointers=list(POINTERS), literals=list(LITERALS),
-                           extra_sources=[], generated_assembly={}, asm_defines={},
+                             code_start=CODE_START, extra_sources=[], generated_assembly={}, asm_defines={},
                            generated_headers={'single_dr_gamma_tables.inc': target_table_source})
 
 
@@ -180,7 +180,7 @@ def build(prefix, baseline, out, *, recipe=None):
     script.write_text(f'OUTPUT_ARCH(mn10300)\nENTRY({recipe.entry})\n' +
                       ''.join(f'{name} = {address:#x};\n' for name, address in bindings.items()) +
                       f'''SECTIONS {{
-    .ep7dr_code {CODE_START:#x} : {{ *(.text .text.* .rodata .rodata.*) }}
+    .ep7dr_code {recipe.code_start:#x} : {{ *(.text .text.* .rodata .rodata.*) }}
     .ep7dr_state {STATE_START:#x} (NOLOAD) : {{ *(.bss .bss.* COMMON) }}
     .data : {{ *(.data .data.*) }}
     /DISCARD/ : {{ *(.comment .note.GNU-stack) }}
@@ -215,7 +215,7 @@ ASSERT(ADDR(.ep7dr_state) + SIZEOF(.ep7dr_state) <= {STATE_END:#x}, "state overf
             raise ValueError(f'015 preimage mismatch at {address:#010x}')
         image[index:index + len(data)] = data
 
-    overlay(CODE_START, b'\xff' * len(code_bytes), code_bytes)
+    overlay(recipe.code_start, b'\xff' * len(code_bytes), code_bytes)
     patches = []
     for site, before, target, *args in recipe.calls + recipe.jumps + recipe.pointers:
         instruction = {'target_symbol': f'ep7dr_{target}_bridge'}
@@ -239,7 +239,7 @@ ASSERT(ADDR(.ep7dr_state) + SIZEOF(.ep7dr_state) <= {STATE_END:#x}, "state overf
     output.write_bytes(image)
     save(out / 'report.json', dict(
         status='NON-INSTALLABLE laboratory decoded image', baseline='015', strategy=recipe.strategy,
-        image=output.name, code=dict(address=hex(CODE_START), bytes=len(code_bytes)),
+        image=output.name, code=dict(address=hex(recipe.code_start), bytes=len(code_bytes)),
         state=dict(address=hex(state['address']), bytes=state['size']), patches=patches,
         limits=['Loaded code padding and uncached RAM ownership are unqualified on-camera.',
                 'Legacy/invalid HDR tags decode as OFF. INFO uses the original ACTIVE/bank records.',

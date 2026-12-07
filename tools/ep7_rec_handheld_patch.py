@@ -7,6 +7,7 @@ from ep7_offline_candidate import BASE
 
 
 SOURCE = Path(__file__).resolve().parents[1] / 'prototypes' / 'ep7_rec_handheld'
+BURST_FRAMES = 4
 LABEL_ROWS = (
     (0x611BB058, 0x611B6F68, 'label', 2051),  # Button Function value column, tree 1.
     (0x611C87C4, 0x611C465C, 'label', 2051),  # Button Function value column, tree 2.
@@ -33,8 +34,13 @@ def configure(recipe, image):
     if image[0x601A9C3C - BASE:0x601A9C3C - BASE + 6] != bytes(6):
         raise ValueError('High Res position zero is not the stock neutral position')
     recipe.defines.append('-DEP7_REC_HANDHELD')
-    recipe.asm_defines['ep7rec_last_status'] = 26
+    recipe.defines.append(f'-DEP7HR_BURST_FRAMES={BURST_FRAMES}')
+    recipe.asm_defines['ep7hr_burst_frames'] = BURST_FRAMES
+    recipe.asm_defines['ep7rec_last_status'] = 27
     recipe.strategy = 'rec_handheld_raw'
+    # The 015 code0 section ends at 0x60048836. Keep its 64-byte guard
+    # and use the remaining space in the same reserved code bank.
+    recipe.code_start = 0x60048880
     recipe.extra_sources += [(SOURCE / 'camera.c', ('-Os',)), (SOURCE / 'camera.s', ()),
                              (SOURCE / 'stack.c', ()), (SOURCE / 'progress.c', ('-Os',))]
     recipe.generated_assembly['handheld_labels.s'] = label_source
@@ -57,9 +63,8 @@ def configure(recipe, image):
         'ep7hr_release_resume': 0x602A3457,
         'ep7hr_take_entry': 0x602A0D95,
         'ep7hr_job_resume': 0x603E14F4,
-        'ep7hr_record_resume': 0x603EC12D,
-        'ep7hr_image_resume': 0x603E682E,
-        'ep7hr_file_resume': 0x6062FC7F,
+        'ep7hr_review_resume': 0x6031D1BD,
+        'ep7hr_review_skip': 0x6031D22F,
         'ep7hr_record_release': 0x609166E4,
         'ep7hr_record_complete_resume': 0x60942584,
         'ep7hr_record_complete_skip': 0x609425E4,
@@ -69,12 +74,6 @@ def configure(recipe, image):
         'ep7hr_stock_pool_get': 0x603ECB42,
         'ep7hr_stock_pool_put': 0x603ECBE1,
         'ep7hr_stock_queue_status': 0x6003483E,
-        'ep7hr_stock_compress_start': 0x60BB33F8,
-        'ep7hr_stock_compress_wait': 0x60BB34DF,
-        'ep7hr_stock_dcf_path': 0x60615EDF,
-        'ep7hr_stock_open': 0x60634FBC,
-        'ep7hr_stock_close': 0x60634FC5,
-        'ep7hr_stock_write': 0x60635041,
         'ep7hr_stock_orientation': 0x6006D157,
         'ep7hr_stock_screen_begin': 0x6079BAD5,
         'ep7hr_stock_screen_end': 0x6079BB4A,
@@ -95,9 +94,7 @@ def configure(recipe, image):
         (0x601158CB, 'fcd13c9c1a60', 'hr_sensor_offset'),
         (0x602A344D, 'a011c914fcac3ce32362', 'hr_release'),
         (0x603E14EF, '00fa128800', 'hr_job'),
-        (0x603EC127, '5f08fad3f55d', 'hr_record'),
-        (0x603E6827, 'f1ec00fa509f15', 'hr_image'),
-        (0x6062FC77, '580cfce00000ffff', 'hr_file'),
+        (0x6031D1B7, 'fcacbe100460', 'hr_review'),
         (0x60942579, 'fa23cc02dd6741fdfff024', 'hr_record_complete'),
     ]
     recipe.pointers += [(0x6042D76C, '950d2a60', 'hr_take')]

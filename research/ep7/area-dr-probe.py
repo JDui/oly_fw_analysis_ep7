@@ -29,8 +29,9 @@ def inspect(candidate, engine):
     guard = machine.regions['stack_after']
     machine.regions['stack_after'] = replace(guard, address=guard.address + 64)
     patches = {row['site']: row for row in report['patches']}
-    require(all(site not in patches for site in ('0x603ae830', '0x603537f0', '0x6035390c')),
-            'old RGB substitution or its job extension is still installed')
+    shoulder = report['area_dynamic_range'].get('color_auto_shoulder', False)
+    for site in ('0x603ae830', '0x603537f0', '0x6035390c'):
+        require((site in patches) == shoulder, 'RGB job extension and hook must travel together')
 
     def region(name, base, data, alias=None):
         machine.regions[name] = Region(name, base, data, 'rw', True, alias_of=alias)
@@ -75,7 +76,7 @@ def inspect(candidate, engine):
     region('native_diagnostic_flags', 0xa272e4a8, bytes(32))
     region('capture', CAPTURE, bytes(41984))
     region('live', LIVE, bytes(5 * 980))
-    region('job', JOB, bytes(15512))
+    region('job', JOB, bytes(15516 if shoulder else 15512))
     region('compact', COMPACT, bytes(3096))
     region('header', HEADER, struct.pack('<2I', JOB, COMPACT))
     region('context', CONTEXT, bytes(200))
@@ -101,6 +102,12 @@ def inspect(candidate, engine):
     word('stack', SP - STACK + 16, JOB)
     word('stack', SP - STACK + 20, CAPTURE)
 
+    if shoulder:
+        word('job', 11364, 0x60355fd4)
+        word('job', 11368, JOB + 14576)
+        word('job', 14576, JOB)
+        word('job', 14584, REQUEST)
+
     results = []
     for level in (0, 1, 2):
         select(level)
@@ -118,7 +125,15 @@ def inspect(candidate, engine):
         native(0x603e669f, 0x603e66a5, d3=JOB + 36)
         require(machine.read(JOB + JOB_GRADATION, 1) == bytes([expected]),
                 'capture converter did not take the frozen gradation')
+        if shoulder:
+            capture_job = int(next(row['site'] for row in patches.values()
+                                   if row.get('target') == 'ep7dr_capture_to_job_bridge'), 16)
+            word('job', 4, 0x603e7b83)
+            native(capture_job, capture_job + 7, d0=CAPTURE, d1=JOB + 36)
         still_lut = native_rgb()
+        if shoulder:
+            word('job', 4, 0x60306ad5)
+            word('job', 15512, 0)
         native(0x603119bb, 0x603119c2, a0=HEADER, d0=0, d1=0)
         require(machine.read(JOB + JOB_GRADATION, 1) == bytes([expected]),
                 'live converter did not take the frozen gradation')
@@ -126,8 +141,16 @@ def inspect(candidate, engine):
         require(preview_lut == still_lut, 'capture and live selected different gradation curves')
         results.append(dict(saved_level=level, native_gradation=expected, rgb_lut=hex(still_lut)))
     require(results[0]['rgb_lut'] == '0x604ede78' and
-            results[1]['rgb_lut'] == results[2]['rgb_lut'] == '0x604ee278',
-            'native Normal/Auto selection did not match the stock ROM curves')
+            results[1]['rgb_lut'] == results[2]['rgb_lut'], 'Normal and AUTO routing differs')
+    auto = int(results[1]['rgb_lut'], 16)
+    if shoulder:
+        stock_curve = struct.unpack('<256H', machine.read(0x604ee278, 512))
+        curve = struct.unpack('<256H', machine.read(auto, 512))
+        require(curve[:55] == stock_curve[:55] and stock_curve.index(4095) == 237 and
+                curve.index(4095) == 255 and all(a < b for a, b in zip(curve, curve[1:])),
+                'AUTO did not retain the full highlight ramp')
+    else:
+        require(auto == 0x604ee278, 'stock AUTO LUT differs')
 
     select(2)
     machine.mutate('capture', 24018, b'\x01\x00')

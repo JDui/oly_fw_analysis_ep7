@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import struct
 import ep7_single_dr_candidate as builder
-from ep7_highlight_gamma import target_table_source
+from ep7_highlight_gamma import auto_table_source, target_table_source
 
 
 def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=False, area_dr=False,
@@ -14,7 +14,7 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
     flash_drive = flash_drive or area_dr
     rec_hdr = rec_hdr or flash_drive
     if release is None:
-        release = ('039' if rec_handheld else '034' if area_dr else '033' if flash_drive else
+        release = ('046' if rec_handheld else '034' if area_dr else '033' if flash_drive else
                    '032' if rec_hdr else '023')
     if len(release) != 3 or not release.isascii() or not release.isdigit():
         raise ValueError('release must be three ASCII digits')
@@ -33,8 +33,12 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
         recipe.modules = ('settings', 'ui', 'highlight', 'area_dr', 'version')
         recipe.defines.append('-DEP7DR_AREA_DR')
         recipe.entry = 'ep7dr_area_live_compact_bridge'
-        recipe.literals.clear()  # The 015 job layout already contains native gradation.
+        if not rec_handheld:
+            recipe.literals.clear()  # Stock job layout, no shoulder selection.
         recipe.generated_headers.clear()
+        if rec_handheld:
+            recipe.extra_sources.append((builder.SOURCE / 'highlight_gamma.s', ()))
+            recipe.generated_headers['auto_shoulder.inc'] = auto_table_source
     else:
         recipe.generated_headers['single_dr_gamma_tables.inc'] = target_table_source
     recipe.calls = [row for row in recipe.calls if row[2] == 'ui_factory']
@@ -50,7 +54,7 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
         new=struct.pack('<8H',new_x,145,width,40,new_x+40,145,width,40)
         recipe.literals += [(address,old.hex(),new.hex())]
     recipe.jumps = [row for row in recipe.jumps
-                    if row[2].startswith(('bank_', 'ui_')) or (not area_dr and row[2] == 'gamma')]
+                    if row[2].startswith(('bank_', 'ui_')) or ((not area_dr or rec_handheld) and row[2] == 'gamma')]
     # 622484fa is a persistent session latch, not a busy flag. Observe both
     # complete native routines, including callbacks outside the inner copy.
     recipe.jumps += [
@@ -118,12 +122,17 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
                       rgb_variant_in_observations=True, color_source_qualifies_operation=True,
                       selector_bypass_observed=True)
     if rec_handheld:
+        report['area_dynamic_range']['color_auto_shoulder'] = True
         report['rec_handheld'] = dict(button_sid=48, function=473, label='Handheld 20M',
-                                      native_frames=8, combined_frames_max=4,
+                                      native_frames=4, combined_frames_min=3, combined_frames_max=3,
                                       shutter='temporary electronic burst from a single-shot drive',
-                                      quality='temporary RAW for the Rec shot', focus='use current focus',
+                                      quality='selected native still quality', focus='use current focus',
                                       scope='P/A/S/M, built-in flash closed', raw_geometry=[5200, 3904],
-                                      record_stage_labels='VEGHIYZO',
+                                      sampling='natural handheld motion, neutral commanded sensor offset',
+                                      registration='global translation in quarter sensor pixels',
+                                      reconstruction='directional two-tap Bayer projection with gated residuals',
+                                      save='native fourth-frame record job',
+                                      record_stage_labels='VEGHIYZOg',
                                       body_status_symbol='_ep7rec_status', installable=False)
     elif rec_hdr:
         report.update(rec_hdr=dict(button_sid=48, function=473, native_recipe='HDR1', frames=4,

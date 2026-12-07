@@ -9,7 +9,7 @@ from bisect import bisect_left
 from fractions import Fraction
 import json
 from pathlib import Path
-from ep7_single_dr_gamma import GAMMA, ROM_POINTERS, WHITE
+from ep7_single_dr_gamma import BASE, GAMMA, ROM_POINTERS, WHITE
 from ep7_single_dr_gamma import gamma_table as stock_gamma
 
 KNEE_CODE = 2560
@@ -23,6 +23,10 @@ def gamma_table(stock_image, stock_pointer, level):
     original = stock_gamma(stock_image, stock_pointer, 0)
     if not level:
         return original
+    return shoulder_table(original, level)
+
+
+def shoulder_table(original, level):
     stock = GAMMA.unpack(original)
     knee = bisect_left(stock, KNEE_CODE)
     reference = bisect_left(stock, REFERENCE_CODE)
@@ -46,6 +50,23 @@ def gamma_table(stock_image, stock_pointer, level):
         t = Fraction(step, span)
         values.append(round(start + rise * t + shoulder * t * (1 - t) / (1 + bend * t)))
     return GAMMA.pack(*values)
+
+
+AUTO_LUT = 0x604ee278
+
+
+def auto_table_source(image):
+    offset = AUTO_LUT - BASE
+    original = bytes(image[offset:offset + GAMMA.size])
+    stock = GAMMA.unpack(original)
+    values = GAMMA.unpack(shoulder_table(original, 2))
+    if (stock.index(WHITE) != 237 or values[-1] != WHITE or
+            any(x > y for x, y in zip(values, stock)) or
+            any(a >= b for a, b in zip(values, values[1:]))):
+        raise ValueError('unexpected Auto Gradation highlight shoulder')
+    return ('static const uint16_t auto_shoulder[256] = {\n' +
+            ''.join('    ' + ', '.join(map(str, values[i:i+16])) + ',\n'
+                    for i in range(0, 256, 16)) + '};\n')
 
 
 def inspect(stock_image):

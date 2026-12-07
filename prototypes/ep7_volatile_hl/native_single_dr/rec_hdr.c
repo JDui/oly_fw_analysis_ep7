@@ -8,7 +8,6 @@ uint32_t ep7hr_flash_is_up(void);
 
 enum {
     BRACKET_FRAMES = 5,
-    IMAGE_QUALITY = 10,
     SCENE_PROGRAM = 24,
     FIRST_CURTAIN = 166,
     HDR_COMPOSITE = 600,
@@ -99,16 +98,17 @@ const uint16_t ep7rec_version_labels[][8] = {
 #ifdef EP7_REC_HANDHELD
     u"1.1B" EP7HL_REC_RELEASE_SUFFIX, /* Merging */
     u"1.1J" EP7HL_REC_RELEASE_SUFFIX, /* Merged ORF saved */
-    u"1.1A" EP7HL_REC_RELEASE_SUFFIX, /* Fewer than two aligned frames */
+    u"1.1A" EP7HL_REC_RELEASE_SUFFIX, /* Insufficient aligned or phase-diverse inputs */
     u"1.1X" EP7HL_REC_RELEASE_SUFFIX, /* RAW or file service refused */
-    u"1.1V" EP7HL_REC_RELEASE_SUFFIX, /* Eighth take dispatched */
+    u"1.1V" EP7HL_REC_RELEASE_SUFFIX, /* Last take dispatched */
     u"1.1E" EP7HL_REC_RELEASE_SUFFIX, /* Incomplete frame group */
     u"1.1G" EP7HL_REC_RELEASE_SUFFIX, /* Reference job grouped */
     u"1.1H" EP7HL_REC_RELEASE_SUFFIX, /* Reference ORF header unavailable or invalid */
     u"1.1I" EP7HL_REC_RELEASE_SUFFIX, /* RAW recording queue timed out */
     u"1.1Y" EP7HL_REC_RELEASE_SUFFIX, /* Reference path or close unavailable, or name collision */
     u"1.1Z" EP7HL_REC_RELEASE_SUFFIX, /* Recording kind is outside the native cancel table */
-    u"1.1O" EP7HL_REC_RELEASE_SUFFIX, /* No memory for the reference file header */
+    u"1.1O" EP7HL_REC_RELEASE_SUFFIX, /* No temporary record memory */
+    u"1.1g" EP7HL_REC_RELEASE_SUFFIX, /* Reconstructed RAW handed to its native save job */
 #endif
 };
 
@@ -144,11 +144,10 @@ static int selected_single_drive(uint32_t drive)
 }
 
 #ifdef EP7_REC_HANDHELD
-/* RAW plus the stock Silent H shutter/drive values for this request only. */
+/* The stock Silent H shutter/drive values for this request only. */
 static const struct {
     uint16_t id, value;
 } handheld_settings[] = {
-    {IMAGE_QUALITY, 4},
     {FIRST_CURTAIN, 0},
     {ELECTRONIC_SHUTTER, 1},
     {CONTINUOUS_SPEED, 2},

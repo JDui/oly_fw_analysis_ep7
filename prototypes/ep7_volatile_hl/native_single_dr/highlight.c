@@ -103,6 +103,10 @@ void ep7dr_highlight_capture_sample(uintptr_t owner)
     volatile uint16_t *gradation = (volatile uint16_t *)(owner + CAPTURE_GRADATION);
     if (*row && !*gradation && !p[24020] && !p[24050] && !p[24134] && !p[24799])
         *gradation = GRADATION_AUTO;
+#ifdef EP7_REC_HANDHELD
+    else
+        *row = 0;
+#endif
 #endif
 }
 
@@ -119,6 +123,9 @@ static void job_level(unsigned path, uintptr_t job, const uint32_t *row)
 {
     if (job) {
 #ifdef EP7DR_AREA_DR
+#ifdef EP7_REC_HANDHELD
+        *(volatile uint32_t *)(job + EP7DR_JOB_TRAILER) = row && *row;
+#endif
         unsigned code = row ? 0x20u : 0x60u;
         if (row && *row) {
             const volatile uint8_t *gradation = (const volatile uint8_t *)(job + JOB_GRADATION);
@@ -158,11 +165,15 @@ void ep7dr_highlight_live_to_job(uintptr_t owner, uintptr_t job)
 #ifdef EP7DR_AREA_DR
 void ep7dr_area_live_compact(uintptr_t owner, volatile uint8_t *compact)
 {
-    const uint32_t *row = live_row(owner);
+    uint32_t *row = live_row(owner);
     /* The caller owns this per-frame compact record on its stack. The native
      * setter consumes it before queuing development and building requests. */
     if (row && *row && !compact[COMPACT_GRADATION] && !compact[COMPACT_HDR])
         compact[COMPACT_GRADATION] = GRADATION_AUTO;
+#ifdef EP7_REC_HANDHELD
+    else if (row)
+        *row = 0;
+#endif
 }
 #endif
 
@@ -174,3 +185,26 @@ int ep7dr_capture_key(uint32_t capture, uint32_t key)
     (void)key;
     return -1;
 }
+
+#ifdef EP7_REC_HANDHELD
+#include "auto_shoulder.inc"
+
+void ep7dr_gamma_apply(const uint8_t *request, uint32_t rgb[3], unsigned selected)
+{
+    uintptr_t address = (uintptr_t)request;
+    if (selected != 1 || address < 11364 || (address & 3) ||
+        *(const uint32_t *)request != 0x60355fd4u || request[1797] != GRADATION_AUTO ||
+        rgb[0] != 0x604ee278u || rgb[1] != rgb[0] || rgb[2] != rgb[0])
+        return;
+    uintptr_t job = address - 11364;
+    uintptr_t operation = *(const uint32_t *)(request + 4);
+    unsigned slot_offset = operation - (job + 14576);
+    if (slot_offset >= 16u * 56u || slot_offset % 56u ||
+        *(const uint32_t *)operation != job || *(const uint32_t *)(operation + 8) != address)
+        return;
+    unsigned callback = *(const uint32_t *)(job + 4);
+    if ((callback == 0x603e7b83u || callback == 0x60306ad5u) &&
+        *(const uint32_t *)(job + EP7DR_JOB_TRAILER) == 1)
+        rgb[0] = rgb[1] = rgb[2] = (uintptr_t)auto_shoulder;
+}
+#endif

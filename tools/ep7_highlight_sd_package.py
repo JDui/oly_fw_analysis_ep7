@@ -139,6 +139,8 @@ def runtime_evidence(args, build):
                         '--out', str(version)], check=True, stdout=subprocess.DEVNULL)
         # audit_overlay already matched the entire tested and final images.
         paths = [args.tested / 'rec-handheld-replay.json', version]
+        if build['area_dynamic_range'].get('color_auto_shoulder'):
+            paths.append(args.tested / 'area-dr-replay.json')
     elif args.rec_hdr:
         directory = args.build.resolve()
         probes = (('rec-hdr-probe.py', 'rec-hdr-replay.json'),
@@ -178,7 +180,7 @@ def deliver(args):
     require(release != '031', '031 has a confirmed S-AF Rec HDR regression')
     require(args.rec_handheld == bool(tested.get('rec_handheld')),
             'candidate Rec mode differs from the requested package')
-    require(release not in ('035', '036', '037', '038', '039') or args.rec_handheld,
+    require(release not in ('035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046') or args.rec_handheld,
             'handheld releases require --rec-handheld')
     args.area_dr = args.area_dr or args.rec_handheld
     require(args.area_dr == bool(tested.get('area_dynamic_range')),
@@ -254,7 +256,8 @@ def deliver(args):
     if args.area_dr:
         inputs.append(ROOT/'research/ep7/area-dr-probe.py')
     if args.rec_handheld:
-        inputs += [ROOT/'tools/ep7_rec_handheld_patch.py', ROOT/'research/ep7/rec-handheld-probe.py']
+        inputs += [ROOT/'tools/ep7_rec_handheld_patch.py', ROOT/'research/ep7/rec-handheld-probe.py',
+                   ROOT/'research/ep7/handheld-detail-probe.py']
         inputs += list((ROOT/'prototypes/ep7_rec_handheld').iterdir())
         inputs.append(ROOT/'LICENSES/Apache-2.0.txt')
     snapshot = args.build/'highlight-source-snapshot'

@@ -33,7 +33,7 @@ static unsigned cfa_bias(unsigned x, unsigned y)
     return bias[y % 2][x % 2];
 }
 
-static void make_frame(uint8_t *frame, int dx, int dy, unsigned index)
+static void make_frame(uint8_t *frame, int dx, int dy, unsigned index, unsigned contrast_divisor)
 {
     uint32_t noise = 5457 + index * 71173;
     for (unsigned y = 0; y < HEIGHT; y++) {
@@ -44,6 +44,8 @@ static void make_frame(uint8_t *frame, int dx, int dy, unsigned index)
             if (index && ref_x >= 101 && ref_x < 139 && ref_y >= 113 && ref_y < 150)
                 raw += 600;
             raw = index == 3 ? 1900 : raw - 25 + (noise >> 16) % 51;
+            if (contrast_divisor > 1)
+                raw = 256 + raw / contrast_divisor;
             uint8_t *bytes = frame + y * STRIDE + x / 10 * 16 + (x % 10) / 2 * 3;
             if (x % 2 == 0) {
                 bytes[0] = (uint8_t)raw;
@@ -68,14 +70,14 @@ int main(void)
     Ep7HandheldGeometry geometry = {WIDTH, HEIGHT, 8, 8, WIDTH - 8, HEIGHT - 8};
     const uint8_t *frames[] = {burst[0], burst[1], burst[2], burst[3]};
     Ep7HandheldStack stack;
-    make_frame(burst[0], 0, 0, 0);
-    make_frame(burst[1], 8, -6, 1);
-    make_frame(burst[2], -5, 7, 2);
-    make_frame(burst[3], 0, 0, 3);
+    make_frame(burst[0], 0, 0, 0, 1);
+    make_frame(burst[1], 8, -6, 1, 1);
+    make_frame(burst[2], -5, 7, 2, 1);
+    make_frame(burst[3], 0, 0, 3, 1);
 
-    assert(ep7_handheld_prepare(&geometry, frames, 4, &scratch, &stack) == 3);
-    assert(stack.frames[1].x == 8 && stack.frames[1].y == -6);
-    assert(stack.frames[2].x == -5 && stack.frames[2].y == 7);
+    assert(ep7_handheld_prepare(&geometry, frames, 4, &scratch, &stack, NULL) == 3);
+    assert(abs(stack.frames[1].x_q4 - (32)) <= 2 && abs(stack.frames[1].y_q4 - (-24)) <= 2);
+    assert(abs(stack.frames[2].x_q4 - (-20)) <= 2 && abs(stack.frames[2].y_q4 - (28)) <= 2);
     assert(stack.frames[2].raw == burst[2]);
     assert(!ep7_handheld_merge_rows(&geometry, &stack, burst[0], 0, HEIGHT, 22));
     assert(ep7_handheld_merge_rows(&geometry, &stack, output, 129, HEIGHT, 22));
@@ -103,5 +105,29 @@ int main(void)
     assert(stack_error * 5 < single_error * 4);
     printf("Aligned offsets (8,-6) and (-5,7); static-region absolute error %u to %u\n",
            single_error, stack_error);
+
+    /* With only one textured candidate beyond the fine window, 039 kept
+     * just the reference. The flat candidate must still be rejected. */
+    make_frame(burst[1], 53, -41, 1, 1);
+    const uint8_t *wide[] = {burst[0], burst[3], burst[1]};
+    unsigned accepted = ep7_handheld_prepare(&geometry, wide, 3, &scratch, &stack, NULL);
+    printf("Wide translation (53,-41): %u frames retained\n", accepted);
+    fflush(stdout);
+    assert(accepted == 2 && stack.frames[1].raw == burst[1]);
+    assert(abs(stack.frames[1].x_q4 - (212)) <= 2 && abs(stack.frames[1].y_q4 - (-164)) <= 2);
+    assert(ep7_handheld_merge_rows(&geometry, &stack, output, 0, HEIGHT, 22));
+    assert(!memcmp(output, burst[0], 50 * STRIDE));
+    unsigned changed = 0;
+    for (unsigned x = 100; x < 1000; x++)
+        changed += sample(output, x, 200) != sample(burst[0], x, 200);
+    assert(changed > 450);
+
+    /* Small local patches have near-ties on this low-contrast translation. */
+    make_frame(burst[0], 0, 0, 0, 32);
+    make_frame(burst[1], -11, 0, 1, 32);
+    make_frame(burst[3], 0, 0, 3, 32);
+    accepted = ep7_handheld_prepare(&geometry, wide, 3, &scratch, &stack, NULL);
+    assert(accepted == 2 && stack.frames[1].raw == burst[1]);
+    assert(abs(stack.frames[1].x_q4 - (-44)) <= 2 && abs(stack.frames[1].y_q4 - (0)) <= 2);
     return 0;
 }

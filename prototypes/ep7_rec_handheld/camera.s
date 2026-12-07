@@ -94,7 +94,7 @@ ep7dr_hr_count_bridge:
     mov (0x6223cf84),a0
     cmp 0,a0
     beq 1f
-    mov 8,d0
+    mov ep7hr_burst_frames,d0
     movhu d0,(18,a0)
 1:
     mov (0x6223e0a0),a0
@@ -106,7 +106,7 @@ ep7dr_hr_pending_bridge:
     mov (_ep7hr_capture_owner),d1
     cmp 0,d1
     beq 1f
-    cmp 8,d0
+    cmp ep7hr_burst_frames,d0
     bra 2f
 1:
     cmp 4,d0
@@ -151,7 +151,7 @@ ep7dr_hr_release_bridge:
     cmp 4,d1
     bne 2f
     mov (0x6223cf78),d1
-    cmp 8,d1
+    cmp ep7hr_burst_frames,d1
     bcs 2f
     cmp 17,d0
     bne 1f
@@ -185,16 +185,14 @@ ep7dr_hr_record_complete_bridge:
     mov (716,a3),a0
     cmp 0,a0
     bne 1f
-    mov (_ep7hr_capture_owner),d0
-    cmp d0,a3
-    beq 2f
+    /* A late completion can arrive after the final take cleared PIXSHIFT
+     * and standby released the owner. There is still no controller to free. */
     mov (0x61facd64),d0
     btst 0x4000,d0
-    beq 1f
-2:
-    mov (0x61facd64),d0
+    beq 2f
     and -16385,d0
     mov d0,(0x61facd64)
+2:
     jmp ep7hr_record_complete_skip
 1:
     call ep7hr_record_release,[d2,d3,a2,a3],36
@@ -222,37 +220,24 @@ ep7dr_hr_job_bridge:
     mov d0,(136,a2)
     jmp ep7hr_job_resume
 
-.global ep7dr_hr_record_bridge
-ep7dr_hr_record_bridge:
+.global ep7dr_hr_review_bridge
+ep7dr_hr_review_bridge:
+    mov (_ep7hr_capture_owner),d0
+    cmp 0,d0
+    bne 1f
+    btst 1,(_ep7hr_writing)
+    bne 1f
     save_volatile
-    mov (48,sp),d0
-    call _ep7hr_record_setup,[],0
+    call _ep7hr_pending_record,[],0
+    cmp 0,d0
+    bne 2f
     restore_volatile
-    mov (8,sp),a3
-    add 24053,a3
-    jmp ep7hr_record_resume
-
-.global ep7dr_hr_image_bridge
-ep7dr_hr_image_bridge:
-    save_volatile
-    mov (56,sp),d0
-    call _ep7hr_image_setup,[],0
+    movhu (0x600410be),d0
+    jmp ep7hr_review_resume
+2:
     restore_volatile
-    mov d3,a0
-    clr d0
-    movbu d0,(5535,a0)
-    jmp ep7hr_image_resume
-
-.global ep7dr_hr_file_bridge
-ep7dr_hr_file_bridge:
-    save_volatile
-    mov (44,sp),d0
-    mov (48,sp),d1
-    call _ep7hr_file_request,[],0
-    restore_volatile
-    mov (12,sp),d0
-    and -65536,d0
-    jmp ep7hr_file_resume
+1:
+    jmp ep7hr_review_skip
 
 .global _ep7hr_delay
 _ep7hr_delay:
@@ -299,55 +284,6 @@ _ep7hr_queue_status:
     exth d0
     add -4,sp
     call ep7hr_stock_queue_status,[d2,d3,a2,a3],24
-    ret [],4
-
-.global _ep7hr_compress_start
-_ep7hr_compress_start:
-    mov d0,a0
-    add -4,sp
-    call ep7hr_stock_compress_start,[d2,d3,a2],16
-    ret [],4
-
-.global _ep7hr_compress_wait
-_ep7hr_compress_wait:
-    mov d0,a0
-    mov d1,d0
-    add -4,sp
-    call ep7hr_stock_compress_wait,[d2,a2],20
-    ret [],4
-
-.global _ep7hr_dcf_path
-_ep7hr_dcf_path:
-    mov d0,a0
-    mov d1,a1
-    add -4,sp
-    call ep7hr_stock_dcf_path,[d2,d3,a2,a3],72
-    ret [],4
-
-.global _ep7hr_open
-_ep7hr_open:
-    mov d0,a0
-    mov d1,a1
-    add -4,sp
-    call ep7hr_stock_open,[],4
-    mov a0,d0
-    ret [],4
-
-.global _ep7hr_close
-_ep7hr_close:
-    mov d0,a0
-    add -4,sp
-    call ep7hr_stock_close,[d2,a2,a3],16
-    ret [],4
-
-.global _ep7hr_write
-_ep7hr_write:
-    mov d0,a1
-    mov d1,a0
-    mov (12,sp),d0
-    mov 1,d1
-    add -4,sp
-    call ep7hr_stock_write,[d2,d3,a2,a3],24
     ret [],4
 
 .global _ep7hr_screen_orientation
