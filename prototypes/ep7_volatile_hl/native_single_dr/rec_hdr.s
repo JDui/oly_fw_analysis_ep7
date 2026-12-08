@@ -31,6 +31,12 @@ ep7dr_rec_hdr_press_bridge:
  bcs .Lkey_consumed
  cmp 6,d0
  bhi .Lkey_consumed
+.ifdef ep7hr_profile_enabled
+ mov d0,(4,sp)
+ mov (_ep7hr_clock_ticks),d0
+ mov d0,(_ep7hr_press_tick)
+ mov (4,sp),d0
+.endif
  call ep7rec_native_submit,[d2,a2,a3],60
 .Lrec_submit_return:
 .Lkey_consumed:

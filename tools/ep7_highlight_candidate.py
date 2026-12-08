@@ -14,7 +14,7 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
     flash_drive = flash_drive or area_dr
     rec_hdr = rec_hdr or flash_drive
     if release is None:
-        release = ('046' if rec_handheld else '034' if area_dr else '033' if flash_drive else
+        release = ('049' if rec_handheld else '034' if area_dr else '033' if flash_drive else
                    '032' if rec_hdr else '023')
     if len(release) != 3 or not release.isascii() or not release.isdigit():
         raise ValueError('release must be three ASCII digits')
@@ -130,7 +130,11 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
                                       scope='P/A/S/M, built-in flash closed', raw_geometry=[5200, 3904],
                                       sampling='natural handheld motion, neutral commanded sensor offset',
                                       registration='global translation in quarter sensor pixels',
-                                      reconstruction='directional two-tap Bayer projection with gated residuals',
+                                      reconstruction='tiled directional two-tap Bayer projection with gated residuals',
+                                      workers_max=3, progress='explicit front-buffer present',
+                                      frame_selection='three qualified frames selected from four',
+                                      registration_fields='translation and small roll from verified local matches',
+                                      profiling='EP7TIME.CSV with native scheduler ticks',
                                       save='native fourth-frame record job',
                                       record_stage_labels='VEGHIYZOg',
                                       body_status_symbol='_ep7rec_status', installable=False)

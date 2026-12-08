@@ -98,15 +98,16 @@ def audit_overlay(baseline, candidate, tested, reference_package, stock, prefix,
     require(data[:0x60030000-BASE] == stock[:0x60030000-BASE], 'boot prefix changed')
 
     # A normalized placement view describes the composition of both ELFs.
-    # The early code0 interval includes the original 015 code, FF gap and new
+    # The selected early bank includes the original 015 code, FF gap and new
     # code. No original build flags or evidence reports are rewritten.
     view = copy.deepcopy(old)
-    first = view['layout'][0]
-    require(first['section'] == '.ep7_code0' and int(first['end'],16) <= address,
-            '015 code overlaps highlight code')
-    first['end'] = hex(address+len(code))
-    first['bytes'] = address+len(code)-int(first['start'],16)
-    require(address+len(code) <= RAM_IMAGE_START, 'code overlaps state image')
+    bank = next((row for row in view['layout'] if row['section'].startswith('.ep7_code') and
+                 int(row['end'], 16) <= address and
+                 address + len(code) <= int(row['start'], 16) + row['capacity']), None)
+    require(bank is not None, 'highlight code exceeds a reserved code bank')
+    bank['end'] = hex(address+len(code))
+    bank['bytes'] = address+len(code)-int(bank['start'],16)
+    bank['remaining'] = bank['capacity'] - bank['bytes']
     private = next(row for row in view['layout'] if row['section'] == '.ep7_private')
     private['bss_bytes'] = state['address']+state['size']-RAM_START-4
     private['remaining'] = RAM_BYTES-4-private['bss_bytes']
@@ -141,6 +142,10 @@ def runtime_evidence(args, build):
         paths = [args.tested / 'rec-handheld-replay.json', version]
         if build['area_dynamic_range'].get('color_auto_shoulder'):
             paths.append(args.tested / 'area-dr-replay.json')
+        if build['rec_handheld'].get('workers_max'):
+            paths.append(args.tested / 'handheld-render-replay.json')
+        if build['rec_handheld'].get('profiling'):
+            paths.append(args.tested / 'handheld-timing-replay.json')
     elif args.rec_hdr:
         directory = args.build.resolve()
         probes = (('rec-hdr-probe.py', 'rec-hdr-replay.json'),
@@ -180,7 +185,8 @@ def deliver(args):
     require(release != '031', '031 has a confirmed S-AF Rec HDR regression')
     require(args.rec_handheld == bool(tested.get('rec_handheld')),
             'candidate Rec mode differs from the requested package')
-    require(release not in ('035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046') or args.rec_handheld,
+    require(release not in ('035', '036', '037', '038', '039', '040', '041', '042', '043', '044',
+                            '045', '046', '047', '048', '049') or args.rec_handheld,
             'handheld releases require --rec-handheld')
     args.area_dr = args.area_dr or args.rec_handheld
     require(args.area_dr == bool(tested.get('area_dynamic_range')),
@@ -257,7 +263,11 @@ def deliver(args):
         inputs.append(ROOT/'research/ep7/area-dr-probe.py')
     if args.rec_handheld:
         inputs += [ROOT/'tools/ep7_rec_handheld_patch.py', ROOT/'research/ep7/rec-handheld-probe.py',
-                   ROOT/'research/ep7/handheld-detail-probe.py']
+                   ROOT/'research/ep7/handheld-detail-probe.py', ROOT/'research/ep7/handheld-render-probe.py']
+        if build['rec_handheld'].get('profiling'):
+            inputs.append(ROOT/'research/ep7/handheld-timing-probe.py')
+        if build['rec_handheld'].get('registration_fields'):
+            inputs.append(ROOT/'research/ep7/handheld-registration-fixture.c')
         inputs += list((ROOT/'prototypes/ep7_rec_handheld').iterdir())
         inputs.append(ROOT/'LICENSES/Apache-2.0.txt')
     snapshot = args.build/'highlight-source-snapshot'

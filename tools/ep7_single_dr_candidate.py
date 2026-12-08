@@ -11,14 +11,14 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
-from ep7_offline_candidate import BASE, IMAGE_NAME, RAM_IMAGE_START, RAM_START
+from ep7_offline_candidate import BASE, CODE, IMAGE_NAME, RAM_IMAGE_START, RAM_START
 from ep7_offline_candidate import replacement, save, sections, symbols
 from ep7_single_dr_gamma import target_table_source
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'prototypes/ep7_volatile_hl/native_single_dr'
 INCLUDE = ROOT / 'prototypes/ep7_volatile_hl/target/include'
-CODE_START, CODE_END = 0x60049000, 0x6004dc00
+CODE_START = 0x60049000
 STATE_START, STATE_END = 0xa004e000, 0xa004fc00
 STEM = 'EP7DR-NONINSTALLABLE'
 MODULES = ('exposure', 'gamma', 'settings', 'transport', 'ui')
@@ -177,6 +177,7 @@ def build(prefix, baseline, out, *, recipe=None):
         objects.append(str(obj))
 
     script = out / 'single-dr.ld'
+    code_end = next(high for low, high in CODE if low <= recipe.code_start < high)
     script.write_text(f'OUTPUT_ARCH(mn10300)\nENTRY({recipe.entry})\n' +
                       ''.join(f'{name} = {address:#x};\n' for name, address in bindings.items()) +
                       f'''SECTIONS {{
@@ -186,7 +187,7 @@ def build(prefix, baseline, out, *, recipe=None):
     /DISCARD/ : {{ *(.comment .note.GNU-stack) }}
 }}
 ASSERT(SIZEOF(.data) == 0, "unexpected initialized mutable state")
-ASSERT(ADDR(.ep7dr_code) + SIZEOF(.ep7dr_code) <= {CODE_END:#x}, "code overflow")
+ASSERT(ADDR(.ep7dr_code) + SIZEOF(.ep7dr_code) <= {code_end:#x}, "code overflow")
 ASSERT(ADDR(.ep7dr_state) + SIZEOF(.ep7dr_state) <= {STATE_END:#x}, "state overflow")
 ''', encoding='ascii')
     elf = out / (recipe.stem + '.elf')

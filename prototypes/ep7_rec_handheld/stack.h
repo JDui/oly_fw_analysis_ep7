@@ -21,6 +21,7 @@ typedef struct {
 typedef struct {
     const uint8_t *raw;
     int x_q4, y_q4; /* Measured translation in quarter sensor pixels. */
+    int roll_q14;   /* Small rotation around the center of the active area. */
 } Ep7HandheldFrame;
 
 typedef struct {
@@ -33,7 +34,24 @@ typedef struct {
     uint16_t patch[EP7_HANDHELD_PATCH_SIDE][EP7_HANDHELD_PATCH_SIDE];
     uint16_t costs[EP7_HANDHELD_SEARCH_SIDE * EP7_HANDHELD_SEARCH_SIDE];
     uint16_t joint[EP7_HANDHELD_SEARCH_SIDE * EP7_HANDHELD_SEARCH_SIDE];
+    unsigned tried, matched, phase_diverse; /* One bit per input in call order. */
+    unsigned local_fit;                    /* Matches accepted by local correspondences. */
 } Ep7HandheldScratch;
+
+enum {
+    TILE_GROUPS = 8,
+    TILE_ROWS = 4,
+    TILE_PAIRS = TILE_GROUPS * 5,
+    TILE_PITCH = TILE_PAIRS + 2,
+};
+
+/* Caller-owned workspace for the camera's small helper-task stacks.
+ * Allow one private workspace per concurrently rendered row range. */
+typedef struct {
+    uint32_t reference[(TILE_ROWS + 4) * TILE_PITCH];
+    uint32_t candidate[(TILE_ROWS + 2) * TILE_PITCH];
+    uint32_t acc[TILE_ROWS * TILE_PAIRS];
+} Ep7HandheldRenderScratch;
 
 /* Returns the number of frames retained, including the first input as reference.
  * Every input must be an immutable, same-exposure frame of the specified geometry.
@@ -48,6 +66,11 @@ unsigned ep7_handheld_prepare(const Ep7HandheldGeometry *geometry,
 int ep7_handheld_render_rows(const Ep7HandheldGeometry *geometry,
                              const Ep7HandheldStack *stack, uint8_t *strip,
                              unsigned first, unsigned last, unsigned noise_floor);
+
+int ep7_handheld_render_rows_scratch(const Ep7HandheldGeometry *geometry,
+                                     const Ep7HandheldStack *stack, uint8_t *strip,
+                                     unsigned first, unsigned last, unsigned noise_floor,
+                                     Ep7HandheldRenderScratch *scratch);
 
 /* Writes [first, last) into a distinct full-size raw buffer. Nonoverlapping row
  * ranges can be processed independently. noise_floor is in 12-bit sensor codes. */

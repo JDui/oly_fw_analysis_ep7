@@ -3,6 +3,7 @@
  * adapted from Caduceus high_res (Copyright 2026 cakelesscoder), see NOTICE.
  */
 #include "stack.h"
+#include "profile.h"
 
 #define REG16(address) (*(volatile uint16_t *)(address))
 #define REG32(address) (*(volatile uint32_t *)(address))
@@ -44,6 +45,9 @@ volatile uint32_t ep7hr_capture_owner;
 volatile uint32_t ep7hr_writing;
 static volatile unsigned frames_started;
 static volatile unsigned record_claimed;
+static unsigned record_result;
+static unsigned registration_steps;
+static uintptr_t stage_output;
 
 static uint32_t frame_ids[BURST_FRAMES];
 
@@ -70,6 +74,7 @@ void ep7hr_pool_put(uint8_t *buffer);
 int ep7hr_queue_status(unsigned mailbox, void *result);
 void ep7hr_progress(unsigned filled);
 void ep7hr_progress_clear(void);
+int ep7hr_dispatch(unsigned cpu, unsigned ticket);
 
 static unsigned frame_group(unsigned id)
 {
@@ -98,7 +103,9 @@ int ep7hr_arm(uint32_t owner)
         return 0;
     frames_started = 0;
     record_claimed = 0;
+    record_result = 0;
     ep7hr_capture_owner = owner;
+    ep7hr_profile_arm(owner);
     return 1;
 }
 
@@ -106,6 +113,7 @@ void ep7hr_disarm(uint32_t owner)
 {
     if (ep7hr_capture_owner == owner) {
         ep7hr_capture_owner = 0;
+        ep7hr_profile_mark(HR_SHOOT_IDLE);
         if (!record_claimed && frames_started == BURST_FRAMES && !ep7hr_pending_record())
             ep7hr_progress_clear();
     }
@@ -115,6 +123,7 @@ void ep7hr_frame_start(void)
 {
     if (!ep7hr_capture_owner || frames_started >= BURST_FRAMES)
         return;
+    ep7hr_profile_mark(HR_TAKE_1 + frames_started);
     if (++frames_started == BURST_FRAMES) {
         REG32(SEQUENCE_ATTRIBUTES) &= ~ATT_PIXSHIFT;
         if (!record_claimed)
@@ -149,12 +158,23 @@ static int wait_for_raw_jobs(void)
 
 static int candidate_done(unsigned index)
 {
-    ep7hr_progress(32 + 3 * index);
+    (void)index;
+    ep7hr_progress(32 + 3 * ++registration_steps);
     ep7hr_delay(1);
     return record_group_still_owned();
 }
 
-enum { STRIP_ROWS = 4, STRIDE = RAW_BYTES / RAW_HEIGHT, SWEEP_BYTES = 16384, CACHE_ALIAS_DELTA = 0x40000000 };
+enum {
+    STRIP_ROWS = 4,
+    STRIDE = RAW_BYTES / RAW_HEIGHT,
+    SWEEP_BYTES = 16384,
+    CACHE_ALIAS_DELTA = 0x40000000,
+    WORK_BYTES = STRIP_ROWS * STRIDE + SWEEP_BYTES,
+    WORKERS = 3,
+    BAND_ROWS = (RAW_HEIGHT / WORKERS / STRIP_ROWS) * STRIP_ROWS,
+};
+
+_Static_assert(sizeof(Ep7HandheldRenderScratch) <= SWEEP_BYTES, "tile scratch exceeds its pool allocation");
 
 /* Same 16 KiB sequential cache eviction as the E-P7 High Res worker.
  * Sweep dedicated pool storage so eviction never touches a released frame.
@@ -165,45 +185,225 @@ void ep7hr_sweep(const volatile uint32_t *storage)
         (void)storage[i];
 }
 
+static void copy_strip(uintptr_t dest, const uint8_t *strip)
+{
+    uint32_t *out = (uint32_t *)dest;
+    const uint32_t *source = (const uint32_t *)strip;
+    for (unsigned i = 0; i < STRIP_ROWS * STRIDE / sizeof(*out); i += 4) {
+        out[i] = source[i];
+        out[i + 1] = source[i + 1];
+        out[i + 2] = source[i + 2];
+        out[i + 3] = source[i + 3];
+    }
+}
+
 /* Overwrite the fourth exposure only after reading every source row for this
  * strip. Its two vertical taps are both at/above, or both at/below, the
  * destination row. Traversing toward the unread source protects the halo. */
 unsigned ep7hr_merge_stripe(const Ep7HandheldStack *stack, uint8_t *strip,
-                              unsigned done, unsigned end, int reverse)
+                           unsigned done, unsigned end, int reverse, uintptr_t output)
 {
-    uint8_t *output = (uint8_t *)(RAW_BASE + (BURST_FRAMES - 1) * RAW_BYTES);
     for (; done < end; done += STRIP_ROWS) {
         unsigned first = reverse ? RAW_HEIGHT - done - STRIP_ROWS : done;
         if (!record_group_still_owned())
             return REC_GROUP_INCOMPLETE;
-        if (!ep7_handheld_render_rows(&geometry, stack, strip, first, first + STRIP_ROWS, 22))
+        if (!ep7_handheld_render_rows_scratch(&geometry, stack, strip, first, first + STRIP_ROWS, 22,
+                                             (Ep7HandheldRenderScratch *)(strip + STRIP_ROWS * STRIDE)))
             return REC_SAVE_FAILED;
-        /* Both the pool and native frame slots are word aligned. */
-        uint32_t *dest = (uint32_t *)(output + first * STRIDE);
-        const uint32_t *source = (const uint32_t *)strip;
-        for (unsigned i = 0; i < STRIP_ROWS * STRIDE / sizeof(*dest); i += 4) {
-            dest[i] = source[i];
-            dest[i + 1] = source[i + 1];
-            dest[i + 2] = source[i + 2];
-            dest[i + 3] = source[i + 3];
-        }
+        copy_strip(output + first * STRIDE, strip);
         ep7hr_delay(1);
     }
     return 0;
 }
 
-static unsigned reconstruct(const Ep7HandheldStack *stack, uint8_t *strip)
+unsigned ep7hr_copy_composite(uintptr_t alias);
+
+static unsigned reconstruct(const Ep7HandheldStack *stack, uint8_t *strip,
+                            uintptr_t alias, uintptr_t unused_slot)
 {
-    /* All three inputs passed registration, in input order. */
-    int reverse = stack->frames[2].y_q4 < 0;
+    const uintptr_t save_slot = RAW_BASE + (BURST_FRAMES - 1) * RAW_BYTES;
+    stage_output = save_slot;
+    int reverse = 0;
+    for (unsigned i = 0; i < stack->count; i++) {
+        if (stack->frames[i].roll_q14)
+            stage_output = unused_slot;
+        if (stack->frames[i].raw == (const uint8_t *)(save_slot - alias))
+            reverse = stack->frames[i].y_q4 < 0;
+    }
     for (unsigned done = 0; done < RAW_HEIGHT; done += 128) {
         unsigned end = done + 128 < RAW_HEIGHT ? done + 128 : RAW_HEIGHT;
-        unsigned failure = ep7hr_merge_stripe(stack, strip, done, end, reverse);
+        unsigned failure = ep7hr_merge_stripe(stack, strip, done, end, reverse, stage_output);
         if (failure)
             return failure;
         ep7hr_progress(52 + 236 * end / RAW_HEIGHT);
     }
+    return ep7hr_copy_composite(alias);
+}
+
+/* Use the unselected native frame for disjoint row ranges. If a selected
+ * frame is the save slot, copy back only after all its readers return. */
+static const unsigned band_rows[WORKERS + 1] = {0, BAND_ROWS, 2 * BAND_ROWS, RAW_HEIGHT};
+struct {
+    volatile unsigned ticket, active, next_row, error;
+} ep7hr_bands[WORKERS];
+static unsigned merge_epoch;
+static unsigned shown;
+static Ep7HandheldStack shared_stack;
+static uint8_t *private_strips;
+static unsigned used_frames, selected_workers;
+
+static void band_progress(void)
+{
+    unsigned rows = ep7hr_bands[0].next_row + ep7hr_bands[1].next_row + ep7hr_bands[2].next_row -
+                    band_rows[1] - band_rows[2];
+    unsigned fill = 52 + 220 * rows / RAW_HEIGHT;
+    if (fill >= shown + 6) {
+        shown = fill;
+        ep7hr_progress(fill);
+    }
+}
+
+static unsigned render_band(unsigned band, unsigned ticket)
+{
+    uint8_t *strip = private_strips + band * WORK_BYTES;
+    const volatile uint32_t *evict = (const volatile uint32_t *)(strip + STRIP_ROWS * STRIDE);
+    ep7hr_sweep(evict);
+    unsigned error = 0;
+    for (unsigned y = ep7hr_bands[band].next_row; y < band_rows[band + 1]; y += STRIP_ROWS) {
+        if (ticket && ep7hr_bands[band].ticket != ticket)
+            break;
+        if (!record_group_still_owned()) {
+            error = REC_GROUP_INCOMPLETE;
+            break;
+        }
+        if (!ep7_handheld_render_rows_scratch(&geometry, &shared_stack, strip, y, y + STRIP_ROWS, 22,
+                                             (Ep7HandheldRenderScratch *)(strip + STRIP_ROWS * STRIDE))) {
+            error = REC_SAVE_FAILED;
+            break;
+        }
+        copy_strip(stage_output + y * STRIDE, strip);
+        ep7hr_bands[band].next_row = y + STRIP_ROWS;
+        if (!ticket && !(y & 127u))
+            band_progress();
+        ep7hr_delay(1);
+    }
+    ep7hr_sweep(evict);
+    return error;
+}
+
+void ep7hr_worker_run(unsigned argument)
+{
+    unsigned band = argument & 3u, ticket = argument & ~3u;
+    if (!ticket || !band || band >= WORKERS || ep7hr_bands[band].ticket != ticket)
+        return;
+    ep7hr_bands[band].active = ticket;
+    /* The REC_IMAGE task can revoke a request that hasn't started. Advertise
+     * activity before checking again so it cannot release a live reader. */
+    __asm__ volatile ("" ::: "memory");
+    if (ep7hr_bands[band].ticket == ticket)
+        ep7hr_bands[band].error = render_band(band, ticket);
+    __asm__ volatile ("" ::: "memory");
+    ep7hr_bands[band].active = 0;
+}
+
+unsigned ep7hr_copy_composite(uintptr_t alias)
+{
+    const uintptr_t output = RAW_BASE + (BURST_FRAMES - 1) * RAW_BYTES;
+    if (stage_output == output)
+        return record_group_still_owned() ? REC_NATIVE_HANDOFF : REC_GROUP_INCOMPLETE;
+    ep7hr_progress(272);
+    for (unsigned y = 0; y < RAW_HEIGHT; y += STRIP_ROWS) {
+        if (!record_group_still_owned())
+            return REC_GROUP_INCOMPLETE;
+        copy_strip(output + y * STRIDE, (const uint8_t *)(stage_output - alias + y * STRIDE));
+        if (!(y & 15u))
+            ep7hr_delay(1);
+    }
     return record_group_still_owned() ? REC_NATIVE_HANDOFF : REC_GROUP_INCOMPLETE;
+}
+
+unsigned ep7hr_reconstruct_parallel(const Ep7HandheldStack *stack, uint8_t *strip, uintptr_t output)
+{
+    shared_stack.count = stack->count;
+    for (unsigned i = 0; i < stack->count; i++) {
+        shared_stack.frames[i].raw = stack->frames[i].raw;
+        shared_stack.frames[i].x_q4 = stack->frames[i].x_q4;
+        shared_stack.frames[i].y_q4 = stack->frames[i].y_q4;
+        shared_stack.frames[i].roll_q14 = stack->frames[i].roll_q14;
+    }
+    private_strips = strip;
+    stage_output = output;
+    shown = 52;
+    merge_epoch += 4;
+    if (!merge_epoch)
+        merge_epoch = 4;
+    for (unsigned band = 0; band < WORKERS; band++) {
+        ep7hr_bands[band].next_row = band_rows[band];
+        ep7hr_bands[band].error = 0;
+    }
+    __asm__ volatile ("" ::: "memory");
+    for (unsigned band = 1; band < WORKERS; band++) {
+        ep7hr_bands[band].ticket = merge_epoch;
+        if (ep7hr_dispatch(band, merge_epoch | band))
+            ep7hr_bands[band].ticket = 0;
+    }
+
+    unsigned error = render_band(0, 0);
+    for (unsigned band = 1; band < WORKERS; band++) {
+        /* Revoke a request that is still queued. If it starts between the
+         * reads, the second check in the callback prevents any late writes. */
+        if (error || ep7hr_bands[band].active != merge_epoch)
+            ep7hr_bands[band].ticket = 0;
+        while (ep7hr_bands[band].active == merge_epoch) {
+            band_progress();
+            ep7hr_delay(20);
+        }
+        ep7hr_bands[band].ticket = 0;
+        if (ep7hr_bands[band].next_row > band_rows[band])
+            selected_workers++;
+        if (!error)
+            error = ep7hr_bands[band].error;
+        if (!error && ep7hr_bands[band].next_row < band_rows[band + 1])
+            error = render_band(band, 0);
+    }
+    return error ? error : ep7hr_copy_composite(CACHE_ALIAS_DELTA);
+}
+
+static int register_frames(const uint8_t *const *inputs, Ep7HandheldStack *stack)
+{
+    static const uint8_t orders[2][4] = {{1, 2, 3, 0}, {2, 3, 0, 0}};
+    registration_steps = 0;
+    for (unsigned pass = 0; pass < 2; pass++) {
+        const uint8_t *ordered[BURST_FRAMES];
+        unsigned count = BURST_FRAMES - pass;
+        for (unsigned i = 0; i < count; i++)
+            ordered[i] = inputs[orders[pass][i]];
+        unsigned retained = ep7_handheld_prepare(&geometry, ordered, count, &scratch, stack, candidate_done);
+        unsigned tried = 0, matched = 0, phases = 0, local = 0;
+        for (unsigned i = 1; i < count; i++) {
+            unsigned to = orders[pass][i];
+            tried |= ((scratch.tried >> i) & 1u) << to;
+            matched |= ((scratch.matched >> i) & 1u) << to;
+            phases |= ((scratch.phase_diverse >> i) & 1u) << to;
+            local |= ((scratch.local_fit >> i) & 1u) << to;
+        }
+        ep7hr_profile_alignment(pass, tried, matched, phases, local);
+        if (retained == EP7_HANDHELD_MAX_FRAMES)
+            return 1;
+        if (!record_group_still_owned())
+            break;
+    }
+    return 0;
+}
+
+static unsigned frame_mask(const uint8_t *const *inputs, const Ep7HandheldStack *stack)
+{
+    unsigned used = 0;
+    for (unsigned j = 0; j < stack->count; j++)
+        for (unsigned i = 0; i < BURST_FRAMES; i++)
+            if (inputs[i] == stack->frames[j].raw)
+                used |= 1u << i;
+    return used;
 }
 
 static unsigned merge_burst(uint8_t kind)
@@ -214,6 +414,7 @@ static unsigned merge_burst(uint8_t kind)
         return REC_RAW_TIMEOUT;
     if (!record_group_still_owned())
         return REC_GROUP_INCOMPLETE;
+    ep7hr_profile_mark(HR_RAW_READY);
     volatile uint32_t *cancel = (volatile uint32_t *)(CANCEL_TABLE + kind * 216u);
     for (unsigned i = 0; i < BURST_FRAMES; i++)
         if (cancel[frame_ids[i] * 2])
@@ -223,27 +424,47 @@ static unsigned merge_burst(uint8_t kind)
     for (unsigned i = 0; i < BURST_FRAMES; i++)
         cancel[frame_ids[i] * 2] = 1;
     ep7hr_progress(32);
-    uint8_t *strip = ep7hr_pool_get(STRIP_ROWS * STRIDE + SWEEP_BYTES);
+    unsigned bytes = REG32(0x8050u) == 0 ? WORKERS * WORK_BYTES : WORK_BYTES;
+    uint8_t *strip = ep7hr_pool_get(bytes);
+    if (!strip && bytes != WORK_BYTES) {
+        bytes = WORK_BYTES;
+        strip = ep7hr_pool_get(bytes);
+    }
     if (!strip)
         return REC_NO_HEADER_MEMORY;
     uintptr_t alias = 0;
-    if ((uintptr_t)strip >= 0xa0000000u && (uintptr_t)strip <= 0xc0000000u - STRIP_ROWS * STRIDE - SWEEP_BYTES) {
+    if ((uintptr_t)strip >= 0xa0000000u && (uintptr_t)strip <= 0xc0000000u - bytes) {
         alias = CACHE_ALIAS_DELTA;
         ep7hr_sweep((const volatile uint32_t *)((uintptr_t)strip + STRIP_ROWS * STRIDE - alias));
     }
-    const uint8_t *inputs[BURST_FRAMES - 1];
-    for (unsigned i = 1; i < BURST_FRAMES; i++)
-        inputs[i - 1] = (const uint8_t *)(RAW_BASE + i * RAW_BYTES - alias);
+    const uint8_t *inputs[BURST_FRAMES];
+    for (unsigned i = 0; i < BURST_FRAMES; i++)
+        inputs[i] = (const uint8_t *)(RAW_BASE + i * RAW_BYTES - alias);
     Ep7HandheldStack stack;
     unsigned status = REC_NO_MATCH;
-    if (ep7_handheld_prepare(&geometry, inputs, BURST_FRAMES - 1, &scratch, &stack, candidate_done) != 3) {
+    ep7hr_profile_mark(HR_ALIGN_BEGIN);
+    int matched = register_frames(inputs, &stack);
+    ep7hr_profile_mark(HR_ALIGN_END);
+    if (!matched) {
         status = record_group_still_owned() ? REC_NO_MATCH : REC_GROUP_INCOMPLETE;
         goto done;
     }
     status = REC_GROUP_INCOMPLETE;
     if (record_group_still_owned()) {
+        used_frames = frame_mask(inputs, &stack);
         ep7hr_progress(52);
-        status = reconstruct(&stack, (uint8_t *)((uintptr_t)strip - alias));
+        uint8_t *work = (uint8_t *)((uintptr_t)strip - alias);
+        ep7hr_profile_mark(HR_RENDER_BEGIN);
+        selected_workers = 1;
+        for (unsigned i = 0; i < BURST_FRAMES; i++) {
+            if (!(used_frames & (1u << i))) {
+                uintptr_t stage = RAW_BASE + i * RAW_BYTES;
+                status = alias && bytes > WORK_BYTES ? ep7hr_reconstruct_parallel(&stack, work, stage) :
+                                                       reconstruct(&stack, work, alias, stage);
+                break;
+            }
+        }
+        ep7hr_profile_mark(HR_RENDER_END);
         if (status == REC_NATIVE_HANDOFF) {
             cancel[frame_ids[BURST_FRAMES - 1] * 2] = 0;
             ep7hr_progress(320);
@@ -287,30 +508,50 @@ static int wait_for_frame_group(unsigned first_handle)
 
 void ep7hr_job_setup(uintptr_t context, uintptr_t capture)
 {
-    if (!context || !capture || REG16(context + JOB_MODE) != MODE_NORMAL)
+    if (!context || !capture)
+        return;
+    if (record_claimed && record_result == REC_NATIVE_HANDOFF)
+        ep7hr_profile_image_begin(context, capture);
+    if (REG16(context + JOB_MODE) != MODE_NORMAL)
         return;
 
     unsigned handle = REG32(context + JOB_FIRST_HANDLE);
-    if ((!ep7hr_capture_owner && !frames_started) || record_claimed ||
+    if ((!ep7hr_capture_owner && !frames_started) ||
         REG32(context + JOB_EXIF) != capture || REG16(context + JOB_MULTI_COUNT) ||
         handle == 0 || handle >= FRAME_TABLE_ENTRIES)
         return;
-    /* The native High Res take kind is separate from the actual RAW format.
-     * Use the first allocated group frame to identify our reference job. */
-    if (frame_group(handle) != FIRST_GROUP_FRAME)
+
+    unsigned group = frame_group(handle);
+    if (group < FIRST_GROUP_FRAME || group >= FIRST_GROUP_FRAME + BURST_FRAMES)
+        return;
+    unsigned kind = *(const uint8_t *)(context + JOB_KIND);
+    if (kind >= RECORD_KINDS)
+        return;
+    if (record_claimed) {
+        /* Retire individually identified exposures even if admission failed
+         * before all four buffers could be latched together. */
+        if (record_result != REC_NATIVE_HANDOFF)
+            REG32(CANCEL_TABLE + kind * 216u + handle * 8u) = 1;
+        return;
+    }
+    if (group != FIRST_GROUP_FRAME)
         return;
     record_claimed = 1;
     ep7hr_writing = 1;
+    ep7hr_profile_mark(HR_RECORD_ENTER);
     ep7hr_progress(8);
-    if (!wait_for_frame_group(handle)) {
-        ep7rec_status = REC_GROUP_INCOMPLETE;
-        ep7hr_progress_clear();
-        ep7hr_writing = 0;
-        return;
+    used_frames = selected_workers = 0;
+    unsigned final_handle = 0;
+    record_result = REC_GROUP_INCOMPLETE;
+    if (wait_for_frame_group(handle)) {
+        final_handle = frame_ids[BURST_FRAMES - 1];
+        ep7rec_status = REC_MERGE;
+        record_result = merge_burst(kind);
     }
-
-    ep7rec_status = REC_MERGE;
-    ep7rec_status = merge_burst(*(const uint8_t *)(context + JOB_KIND));
+    if (record_result != REC_NATIVE_HANDOFF)
+        REG32(CANCEL_TABLE + kind * 216u + handle * 8u) = 1;
+    ep7rec_status = record_result;
+    ep7hr_profile_result(record_result, kind, final_handle, used_frames, selected_workers);
     ep7hr_progress_clear();
     ep7hr_writing = 0;
 }

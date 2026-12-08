@@ -11,11 +11,12 @@ typedef struct {
 enum { LEFT = 186, TOP = 228, WIDTH = 324, HEIGHT = 24, PANEL_CENTER = 348 };
 static volatile const uint32_t *const surfaces = (const uint32_t *)0x6246aab8u;
 static unsigned orientation;
-static unsigned visible;
+volatile unsigned ep7hr_progress_active;
 
 unsigned ep7hr_screen_orientation(void);
 void ep7hr_screen_begin(void);
 void ep7hr_screen_end(void);
+void ep7hr_screen_present(void);
 void ep7hr_screen_rect(uint32_t surface, const Rect *rect, unsigned color);
 void ep7hr_screen_clear(uint32_t surface, const Rect *rect);
 
@@ -44,10 +45,8 @@ void ep7hr_progress(unsigned filled)
 {
     if (!surfaces[0] && !surfaces[1])
         return;
-    if (!visible) {
+    if (!ep7hr_progress_active)
         orientation = ep7hr_screen_orientation();
-        visible = 1;
-    }
     ep7hr_screen_begin();
     rect(LEFT, TOP, WIDTH, 2, 2);
     rect(LEFT, TOP + HEIGHT - 2, WIDTH, 2, 2);
@@ -57,13 +56,15 @@ void ep7hr_progress(unsigned filled)
     if (filled < WIDTH - 4)
         rect(LEFT + 2 + filled, TOP + 2, WIDTH - 4 - filled, HEIGHT - 4, 6);
     ep7hr_screen_end();
+    ep7hr_progress_active = 1;
+    ep7hr_screen_present();
 }
 
 void ep7hr_progress_clear(void)
 {
-    if (!visible)
+    if (!ep7hr_progress_active)
         return;
-    visible = 0;
+    ep7hr_progress_active = 0;
     Rect area = rotate((Rect){LEFT, TOP, WIDTH, HEIGHT});
     ep7hr_screen_begin();
     while (area.height) {
@@ -79,4 +80,5 @@ void ep7hr_progress_clear(void)
         area.height -= part.height;
     }
     ep7hr_screen_end();
+    ep7hr_screen_present();
 }

@@ -37,12 +37,14 @@ def configure(recipe, image):
     recipe.defines.append(f'-DEP7HR_BURST_FRAMES={BURST_FRAMES}')
     recipe.asm_defines['ep7hr_burst_frames'] = BURST_FRAMES
     recipe.asm_defines['ep7rec_last_status'] = 27
+    recipe.asm_defines['ep7hr_profile_enabled'] = 1
     recipe.strategy = 'rec_handheld_raw'
-    # The 015 code0 section ends at 0x60048836. Keep its 64-byte guard
-    # and use the remaining space in the same reserved code bank.
-    recipe.code_start = 0x60048880
+    # 015 code1 ends at 0x600c8821. Both banks are loaded by the same
+    # early copy. Keep a guard before using the larger code1 remainder.
+    recipe.code_start = 0x600c8880
     recipe.extra_sources += [(SOURCE / 'camera.c', ('-Os',)), (SOURCE / 'camera.s', ()),
-                             (SOURCE / 'stack.c', ()), (SOURCE / 'progress.c', ('-Os',))]
+                             (SOURCE / 'stack.c', ('-O3', '-mno-mult-bug')),
+                             (SOURCE / 'progress.c', ('-Os',)), (SOURCE / 'profile.c', ('-Os',))]
     recipe.generated_assembly['handheld_labels.s'] = label_source
     recipe.native.update({
         'ep7hr_lookup_resume': 0x6005D935,
@@ -63,6 +65,19 @@ def configure(recipe, image):
         'ep7hr_release_resume': 0x602A3457,
         'ep7hr_take_entry': 0x602A0D95,
         'ep7hr_job_resume': 0x603E14F4,
+        'ep7hr_stock_signal_time': 0x60031ED1,
+        'ep7hr_stock_rec_send': 0x603DFA41,
+        'ep7hr_image_send_still_resume': 0x603E5F4D,
+        'ep7hr_image_send_alternate_resume': 0x603E5F71,
+        'ep7hr_file_begin_resume': 0x603E4257,
+        'ep7hr_stock_file_retire': 0x603E4B49,
+        'ep7hr_file_end_resume': 0x603E4282,
+        'ep7hr_done_event_resume': 0x6094253B,
+        'ep7hr_stock_release_notice': 0x602C818C,
+        'ep7hr_export_resume': 0x602C8064,
+        'ep7hr_stock_open': 0x60634FBC,
+        'ep7hr_stock_close': 0x60634FC5,
+        'ep7hr_stock_write': 0x60635041,
         'ep7hr_review_resume': 0x6031D1BD,
         'ep7hr_review_skip': 0x6031D22F,
         'ep7hr_record_release': 0x609166E4,
@@ -74,16 +89,22 @@ def configure(recipe, image):
         'ep7hr_stock_pool_get': 0x603ECB42,
         'ep7hr_stock_pool_put': 0x603ECBE1,
         'ep7hr_stock_queue_status': 0x6003483E,
+        'ep7hr_stock_dispatch': 0x60056716,
         'ep7hr_stock_orientation': 0x6006D157,
         'ep7hr_stock_screen_begin': 0x6079BAD5,
         'ep7hr_stock_screen_end': 0x6079BB4A,
+        'ep7hr_stock_screen_present': 0x60D12F60,
+        'ep7hr_stock_osd_update': 0x6079A69D,
         'ep7hr_stock_screen_rect': 0x60D129D0,
         'ep7hr_stock_screen_copy': 0x60D12ADF,
     })
     recipe.calls += [(0x60427CFB, 'dd766cc3ffc00c', 'hr_cached_pixel_shift', 0xc0, 12),
                      (0x60429B24, 'dd4d4ec3ffc00c', 'hr_cached_pixel_shift', 0xc0, 12),
                      (0x60935320, 'ddea6899ff0004', 'hr_judge', 0, 4),
-                     (0x6094CAC9, 'dd0ccfe1ff0000', 'hr_busy', 0, 0)]
+                     (0x6094CAC9, 'dd0ccfe1ff0000', 'hr_busy', 0, 0),
+                     (0x60055AA0, 'dd31c4fdff2008', 'hr_tick', 0x20, 8),
+                     (0x60D13088, 'dd1576a8fff0b8', 'hr_screen_layer', 0xf0, 184),
+                     (0x60D130BF, 'ddde75a8fff0b8', 'hr_screen_layer', 0xf0, 184)]
     recipe.jumps += [
         (0x6005D92F, 'a500c816891d', 'hr_lookup'),
         (0x6029B5E6, 'a001c9049a00', 'hr_alloc'),
@@ -94,6 +115,12 @@ def configure(recipe, image):
         (0x601158CB, 'fcd13c9c1a60', 'hr_sensor_offset'),
         (0x602A344D, 'a011c914fcac3ce32362', 'hr_release'),
         (0x603E14EF, '00fa128800', 'hr_job'),
+        (0x603E5F48, 'cdf99aa014', 'hr_image_send_still'),
+        (0x603E5F6C, 'cdd59aa014', 'hr_image_send_alternate'),
+        (0x603E4252, 'f8bdc6803c', 'hr_file_begin'),
+        (0x603E427C, '98cdcc08f018', 'hr_file_end'),
+        (0x60942536, 'cff0f8fef0', 'hr_done_event'),
+        (0x602C805F, 'cd2d01f024', 'hr_export'),
         (0x6031D1B7, 'fcacbe100460', 'hr_review'),
         (0x60942579, 'fa23cc02dd6741fdfff024', 'hr_record_complete'),
     ]

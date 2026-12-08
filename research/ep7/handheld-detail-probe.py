@@ -15,7 +15,7 @@ class Geometry(ct.Structure):
 
 
 class Frame(ct.Structure):
-    _fields_ = [('raw', ct.c_void_p), ('x_q4', ct.c_int), ('y_q4', ct.c_int)]
+    _fields_ = [('raw', ct.c_void_p), ('x_q4', ct.c_int), ('y_q4', ct.c_int), ('roll_q14', ct.c_int)]
 
 
 class Stack(ct.Structure):

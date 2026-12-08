@@ -186,7 +186,7 @@ def seed_record_jobs(m):
         m.write(context + 280, bytes([RECORD_KIND]))
 
 
-def record_capture(m, sym):
+def record_capture(m, sym, reject=False):
     seed_record_jobs(m)
     # The native ROM halfword gives the mailbox ID. This fixture models its status only.
     mailbox = unpack('<H', m.read(0x60040D70, 2))[0]
@@ -213,6 +213,9 @@ def record_capture(m, sym):
     m.add('strip', work, bytes([37]) * strip_bytes)
 
     def allocate():
+        if m.regs['d0'] == 3 * (strip_bytes + 16384):
+            m.ret(0)  # Exercise the single-core low-memory fallback.
+            return
         require((m.regs['d0'], m.regs['a1']) == (strip_bytes + 16384, 3), 'incorrect strip allocation')
         m.ret(strip)
 
@@ -221,20 +224,30 @@ def record_capture(m, sym):
         m.word_set(m.regs['a0'] + 4, len(FRAME_IDS) - 1)
         m.ret(0)
 
+    attempts = []
+
     def align():
-        addresses = tuple(RAW_BASE - 0x40000000 + i * RAW_BYTES for i in (1, 2, 3))
-        require(m.word(m.regs['sp'] + 12) == 3 and
-                unpack('<3I', m.read(m.regs['d1'], 12)) == addresses, 'missing a capture input')
+        order = (1, 2, 3, 0) if not attempts else (2, 3, 0)
+        addresses = tuple(RAW_BASE - 0x40000000 + i * RAW_BYTES for i in order)
+        require(m.word(m.regs['sp'] + 12) == len(order) and
+                unpack(f'<{len(order)}I', m.read(m.regs['d1'], len(order) * 4)) == addresses,
+                'registration did not retry the fourth candidate with another reference')
+        attempts.append(order)
         model = m.word(m.regs['sp'] + 20)
-        m.write(model, pack('<IIiiIiiIii', 3, addresses[0], 0, 0, addresses[1], 1, 5, addresses[2], -1, -3))
-        m.ret(3)
+        if reject or len(attempts) == 1:
+            m.ret(1)
+        else:
+            m.write(model, pack('<IIiiiIiiiIiii', 3, addresses[0], 0, 0, 0,
+                                addresses[1], 1, -5, 0, addresses[2], -1, 3, 0))
+            m.ret(3)
 
     stripes, sweeps = [], []
     stripe_entry = sym('_ep7hr_merge_stripe')
 
     def stripe():
-        first, last, reverse = unpack('<3I', m.read(m.regs['sp'] + 12, 12))
-        require(m.regs['d1'] == work and reverse == 1, 'negative displacement must reverse strip traversal')
+        first, last, reverse, output = unpack('<4I', m.read(m.regs['sp'] + 12, 16))
+        require(m.regs['d1'] == work and reverse == 1 and output == RAW_BASE + 3 * RAW_BYTES,
+                'negative displacement must reverse strip traversal into the fourth slot')
         require(m.word(CANCEL_TABLE + RECORD_KIND * 216 + FRAME_IDS[3] * 8) == 1,
                 'partly reconstructed slot was exposed to native save')
         stripes.append((first, last))
@@ -248,6 +261,14 @@ def record_capture(m, sym):
 
     first_job = m.read(JOB, 288)
     m.replay(0x603E14EF, mid=True, stop=(0x603E14F4,), registers=dict(a2=JOB, a3=CAP), service_limit=200)
+    require(attempts == [(1, 2, 3, 0), (2, 3, 0)], 'the alternate registration was not exercised')
+    if reject:
+        require(m.word(sym('_ep7rec_status')) == 17 and progress == [8, 32, 0] and not stripes,
+                'a rejected burst proceeded into reconstruction')
+        for handle in FRAME_IDS:
+            m.replay(0x603E06D5, mask=0x80, frame=16, registers=dict(d0=RECORD_KIND, d1=handle))
+            require(m.regs['d0'] == 1, 'a rejected source escaped to native save')
+        return
     require(waits == [25, 25], 'late frame was not fully allocated before merge')
     require(sweeps == [strip + strip_bytes - 0x40000000] * 2, 'missing cache sweep before or after cached reads')
     require(stripes == [(y, min(y + 128, 3904)) for y in range(0, 3904, 128)], 'merge skipped rows')
@@ -266,14 +287,15 @@ def record_capture(m, sym):
     m.add('fourth_frame_tail', output, bytes(strip_bytes))
     rows = []
     def render():
-        dest, first, last, tolerance = unpack('<4I', m.read(m.regs['sp'] + 12, 16))
-        require(dest == work and tolerance == 22, 'wrong strip renderer arguments')
+        dest, first, last, tolerance, scratch = unpack('<5I', m.read(m.regs['sp'] + 12, 20))
+        require(dest == work and tolerance == 22 and scratch == work + strip_bytes,
+                'wrong strip renderer arguments')
         rows.append((first, last))
         m.ret(1)
     slot = FRAME_TABLE + FRAME_IDS[3] * 24
-    m.shells[sym('_ep7_handheld_render_rows')] = render
+    m.shells[sym('_ep7_handheld_render_rows_scratch')] = render
     m.shells[0x600313EF] = lambda: (m.write(slot, bytes(4)), m.ret(0))
-    m.write(SP + 12, pack('<3I', 0, 8, 1))
+    m.write(SP + 12, pack('<4I', 0, 8, 1, RAW_BASE + 3 * RAW_BYTES))
     m.replay(stripe_entry, registers=dict(d0=0, d1=work))
     require(rows == [(3900, 3904)] and m.read(output, strip_bytes) == bytes([37]) * strip_bytes and
             m.regs['d0'] == 20, 'strip copy or ownership check after yield failed')
@@ -288,8 +310,11 @@ def record_capture(m, sym):
 
 def progress_graphics(m, sym):
     surfaces = (0x19410400, 0x19410500)
-    m.add('overlay_surfaces', 0x6246AAB8, pack('<II', *surfaces))
-    rectangles, copies, batches = [], [], []
+    m.add('overlay_surfaces', 0x6246AAA8, pack('<6I', 1, 2, 3, 4, *surfaces))
+    m.add('display_state', 0x61FB2938, bytes(56))
+    m.write(0x61FB2954, pack('<H', 0x100))  # Stock masks the progress plane.
+    m.word_set(0x61FB2968, 1)                # Stock submits the second display too.
+    rectangles, copies, batches, presents = [], [], [], []
 
     def rectangle():
         height, color, layer = unpack('<III', m.read(m.regs['sp'] + 92 + 4, 12))
@@ -304,9 +329,17 @@ def progress_graphics(m, sym):
         copies.append((x, y, width, height, m.regs['a0']))
         m.ret(0)
 
+    def present():
+        desc = m.regs['a0']
+        presents.append((m.word(desc + 60), unpack('<3I', m.read(desc + 28, 12))))
+        m.regs['pc'] = sym('ep7dr_hr_screen_layer_bridge')  # Native tail call keeps this return frame.
+        m.ret(0)
+
     m.shells.update({0x6006D157: lambda: m.ret(6), 0x60D129D0: rectangle, 0x60D12ADF: clear,
                      0x6079BAD5: lambda: (batches.append(True), m.ret(0)),
-                     0x6079BB4A: lambda: (batches.append(False), m.ret(0))})
+                     0x6079BB4A: lambda: (batches.append(False), m.ret(0)),
+                     0x6079A69D: present, 0x60E9E15C: lambda: m.ret(0),
+                     0x60E9EBBD: lambda: m.ret(0), 0x60D139E4: lambda: m.ret(0)})
     # Run the real graphics code once, separately from the tested row updates.
     del m.shells[sym('_ep7hr_progress')]
     del m.shells[sym('_ep7hr_progress_clear')]
@@ -318,6 +351,84 @@ def progress_graphics(m, sym):
                        for y in range(78, 402, 56) for s in surfaces],
             'the rotated progress bar was not fully cleared')
     require(batches == [True, False, True, False], 'overlay batches remained open')
+    require(presents == [(0, (0, 0, surfaces[1])), (1, (0, 0, surfaces[1])),
+                         (0, (0, 0, 0)), (1, (0, 0, 0))],
+            'masked or blackout displays did not show and retire the front progress layer')
+    require(m.read(0x61FB2954, 2) == pack('<H', 0x100) and
+            m.read(0x61FB2938, 1) == b'\0', 'progress changed the native GUI mask or buffer index')
+
+
+def parallel_workers(m, sym):
+    rows = (1296, 2596, 3900)
+    stride, part = 8320, 4 * 8320
+    work, stack = 0x19500000, 0x19410440
+    spacing = part + 16384
+    bands = sym('_ep7hr_bands')
+    commit = sym('_ep7hr_copy_composite')
+    source = tuple(RAW_BASE - 0x40000000 + i * RAW_BYTES for i in (1, 2, 3))
+    m.add('parallel_stack', stack, pack('<IIiiiIiiiIiii', 3, source[0], 0, 0, 0,
+                                       source[1], 6, -5, 100, source[2], -7, 3, -120))
+    for i, y in enumerate(rows):
+        m.add(f'worker_strip_{i}', work + i * spacing, bytes([31 + i]) * part)
+        m.add(f'staging_rows_{i}', RAW_BASE + y * stride, bytes(part))
+    last_slot = FRAME_TABLE + FRAME_IDS[3] * 24
+    m.write(last_slot, pack('<HH', 5, 0x4F04))
+    dispatches, events = [], []
+    dispatch = 0x60056716
+
+    def send():
+        cpu, ticket = m.regs['d0'], m.regs['a1']
+        require(cpu == len(dispatches) + 1 and ticket & 3 == cpu, 'invalid native worker argument')
+        dispatches.append(ticket)
+        if cpu == 1:
+            # Replay the stock same-core call entry for the first worker.
+            m.word_set(0x8050, cpu)
+            m.word_set(bands + 16 + 8, rows[1])
+            del m.shells[dispatch]
+        else:
+            # The other CPU accepts the request but doesn't start in time.
+            m.word_set(bands + 8, rows[0])
+            m.word_set(bands + 32 + 8, rows[2])
+            m.ret(0)
+
+    def render():
+        dest, y, last, tolerance, scratch = unpack('<5I', m.read(m.regs['sp'] + 12, 20))
+        band = rows.index(y)
+        require((dest, last, tolerance, scratch) == (work + band * spacing, y + 4, 22, dest + part),
+                'worker read another band or used its scratch buffer')
+        events.append(band)
+        m.shells[dispatch] = send
+        m.ret(1)
+
+    def finish():
+        require(events == [1, 0, 2] and all(m.word(bands + 16 * i + 4) == 0 for i in range(3)),
+                'final copy started with an incomplete or active worker')
+        for i, y in enumerate(rows):
+            require(m.read(RAW_BASE + y * stride, part) == bytes([31 + i]) * part,
+                    'worker did not write its complete stage rows in the unused first slot')
+        m.ret(27)
+
+    def delay():
+        m.word_set(0x8050, 0)
+        m.ret(0)
+
+    m.shells.update({dispatch: send, sym('_ep7hr_progress'): lambda: m.ret(0),
+                     0x600313EF: delay, sym('_ep7_handheld_render_rows_scratch'): render, commit: finish})
+    m.word_set(SP + 12, RAW_BASE)
+    m.replay(sym('_ep7hr_reconstruct_parallel'), registers=dict(d0=stack, d1=work), service_limit=60)
+    require(m.regs['d0'] == 27 and m.regs['sp'] == SP, 'parallel merge failed to hand off')
+    m.replay(sym('_ep7hr_worker_run'), registers=dict(d0=dispatches[1]))
+    require(events == [1, 0, 2], 'a revoked callback accessed released frame buffers')
+
+    # Verify the final transfer itself and an ownership change at its yield.
+    m.add('staging_first_cached', RAW_BASE - 0x40000000, bytes([78]) * part)
+    final = RAW_BASE + 3 * RAW_BYTES
+    m.add('fourth_first_strip', final, bytes(part))
+    m.shells[0x600313EF] = lambda: (m.write(last_slot, bytes(4)), m.ret(0))
+    del m.shells[commit]
+    m.replay(commit, registers=dict(d0=0x40000000))
+    require(m.regs['d0'] == 20 and m.read(final, part) == bytes([78]) * part,
+            'final copy missed the native fourth slot or continued after ownership loss')
 
 
 def inspect(directory, engine, prior_036=None, prior_038=None):
@@ -334,6 +445,11 @@ def inspect(directory, engine, prior_036=None, prior_038=None):
     completion_controller(m, sym)
     record_capture(m, sym)
     progress_graphics(m, sym)
+    parallel_workers(m, sym)
+    failed = HandheldReplay((directory / report['image']).read_bytes(), engine)
+    failed.add('exif_capture', CAP, bytes(24832))
+    failed.word_set(sym('_ep7hr_capture_owner'), SHOOTER)
+    record_capture(failed, sym, reject=True)
     if prior_036:
         old = json.loads((prior_036 / 'report.json').read_text())
         require(old['release'] == '036', 'expected firmware 036 for the regression check')
@@ -368,6 +484,10 @@ def inspect(directory, engine, prior_036=None, prior_038=None):
                 native_cancel_kind=RECORD_KIND, progress_follows_merge_rows=True,
                 late_completion_skips_absent_controller=True, tested_reconstruction_rows_per_yield=4,
                 portrait_overlay_both_surfaces_and_clear=True,
+                progress_submitted_to_masked_display=True,
+                parallel_worker_and_delayed_callback_replayed=True,
+                alternate_reference_and_fourth_slot_direction_replayed=True,
+                rejected_burst_leaves_no_native_save_handles=True,
                 native_save_handles=[FRAME_IDS[3]], native_file_write_observed=False,
                 reference_suppressed=True, resumed_standby=True,
                 modeled=['sensor frame completions', 'RAW contents and fusion results in the record replay',

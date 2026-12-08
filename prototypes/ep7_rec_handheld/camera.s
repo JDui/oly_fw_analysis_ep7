@@ -220,6 +220,98 @@ ep7dr_hr_job_bridge:
     mov d0,(136,a2)
     jmp ep7hr_job_resume
 
+/* CPU 0's native timer interrupt already signals one scheduler tick here.
+ * The stock call consumes no argument registers. */
+.global ep7dr_hr_tick_bridge
+ep7dr_hr_tick_bridge:
+    mov (_ep7hr_clock_ticks),d0
+    inc d0
+    mov d0,(_ep7hr_clock_ticks)
+    jmp ep7hr_stock_signal_time
+
+.macro profile_queue suffix
+.global ep7dr_hr_image_send_\suffix\()_bridge
+ep7dr_hr_image_send_\suffix\()_bridge:
+    save_volatile
+    mov a0,d0
+    call _ep7hr_profile_image_end,[],0
+    restore_volatile
+    call ep7hr_stock_rec_send,[d2,a2],20
+    jmp ep7hr_image_send_\suffix\()_resume
+.endm
+profile_queue still
+profile_queue alternate
+
+.global ep7dr_hr_file_begin_bridge
+ep7dr_hr_file_begin_bridge:
+    save_volatile
+    mov a2,d0
+    call _ep7hr_profile_file_begin,[],0
+    restore_volatile
+    movhu (198,sp),d1
+    mov 60,d0
+    jmp ep7hr_file_begin_resume
+
+.global ep7dr_hr_file_end_bridge
+ep7dr_hr_file_end_bridge:
+    save_volatile
+    mov a2,d0
+    call _ep7hr_profile_file_end,[],0
+    restore_volatile
+    mov a2,a0
+    call ep7hr_stock_file_retire,[d2,d3,a2,a3],24
+    jmp ep7hr_file_end_resume
+
+.global ep7dr_hr_done_event_bridge
+ep7dr_hr_done_event_bridge:
+    save_volatile
+    mov a0,d0
+    call _ep7hr_profile_record_done,[],0
+    restore_volatile
+    movm [d2,d3,a2,a3],(sp)
+    add -16,sp
+    jmp ep7hr_done_event_resume
+
+/* HLS_EVENT can use the card independently of either record task. Export an
+ * already finished sample at the user's next physical half-press. */
+.global ep7dr_hr_export_bridge
+ep7dr_hr_export_bridge:
+    save_volatile
+    mov (48,sp),d0
+    cmp 0x02000100,d0
+    bne 1f
+    call _ep7hr_profile_export,[],0
+1:
+    restore_volatile
+    call ep7hr_stock_release_notice,[d2,d3,a2,a3],36
+    jmp ep7hr_export_resume
+
+.global _ep7hr_open
+_ep7hr_open:
+    mov d0,a0
+    mov d1,a1
+    add -4,sp
+    call ep7hr_stock_open,[],4
+    mov a0,d0
+    ret [],4
+
+.global _ep7hr_close
+_ep7hr_close:
+    mov d0,a0
+    add -4,sp
+    call ep7hr_stock_close,[d2,a2,a3],16
+    ret [],4
+
+.global _ep7hr_write
+_ep7hr_write:
+    mov d0,a1
+    mov d1,a0
+    mov (12,sp),d0
+    mov 1,d1
+    add -4,sp
+    call ep7hr_stock_write,[d2,d3,a2,a3],24
+    ret [],4
+
 .global ep7dr_hr_review_bridge
 ep7dr_hr_review_bridge:
     mov (_ep7hr_capture_owner),d0
@@ -286,6 +378,25 @@ _ep7hr_queue_status:
     call ep7hr_stock_queue_status,[d2,d3,a2,a3],24
     ret [],4
 
+/* The stock task-level call runs this entry on the selected CPU. Its
+ * argument is a generation and band number, so a delayed request can expire. */
+.global _ep7hr_dispatch
+_ep7hr_dispatch:
+    add -4,sp
+    mov d1,a1
+    mov ep7hr_worker_entry,a0
+    call ep7hr_stock_dispatch,[d2,d3,a2,a3],56
+    ret [],4
+
+ep7hr_worker_entry:
+    movm [d2,d3,a2,a3],(sp)
+    add -4,sp
+    mov a0,d0
+    call _ep7hr_worker_run,[],0
+    add 4,sp
+    movm (sp),[d2,d3,a2,a3]
+    rets
+
 .global _ep7hr_screen_orientation
 _ep7hr_screen_orientation:
     add -4,sp
@@ -304,6 +415,35 @@ _ep7hr_screen_end:
     add -4,sp
     call ep7hr_stock_screen_end,[],4
     ret [],4
+
+/* drawOsdEnd flushes draw commands, but does not select the LCD planes.
+ * Present the current front buffer without flipping the GUI's back index. */
+.global _ep7hr_screen_present
+_ep7hr_screen_present:
+    add -4,sp
+    mov 1,d0
+    call ep7hr_stock_screen_present,[d2,a2],88
+    ret [],4
+
+/* The display descriptor is local to gpiUpdateDisplay. Keep its selected
+ * layer 2 resident while a progress bar is active, including blackout
+ * presents. The native layer mask and display mode keep their stock values. */
+.global ep7dr_hr_screen_layer_bridge
+ep7dr_hr_screen_layer_bridge:
+    mov (_ep7hr_progress_active),d0
+    cmp 0,d0
+    beq 1f
+    mov (36,a0),d0
+    cmp 0,d0
+    bne 1f
+    movbu (-2,a0),d0
+    and 1,d0
+    asl2 d0
+    mov 0x6246aab8,a1
+    mov (d0,a1),d0
+    mov d0,(36,a0)
+1:
+    jmp ep7hr_stock_osd_update
 
 .global _ep7hr_screen_rect
 _ep7hr_screen_rect:

@@ -1,6 +1,6 @@
 # EP7HSL · Olympus PEN E-P7 直出增强固件
 
-[最新发布 046](https://github.com/JDui/oly_fw_analysis_ep7/releases/tag/ep7hsl-046) · [下载 SD 卡刷包](https://github.com/JDui/oly_fw_analysis_ep7/releases/download/ep7hsl-046/EP7HSL-046-EXPERIMENTAL-SD.zip) · [English](#english)
+[最新发布 049](https://github.com/JDui/oly_fw_analysis_ep7/releases/tag/ep7hsl-049) · [下载 SD 卡刷包](https://github.com/JDui/oly_fw_analysis_ep7/releases/download/ep7hsl-049/EP7HSL-049-EXPERIMENTAL-SD.zip) · [English](#english)
 
 ## 项目介绍
 
@@ -24,9 +24,9 @@ EP7HSL 基于 Olympus PEN E-P7 原厂固件 1.1（build 1100），为日常直�
 
 ### Rec 手持 20M 超解析
 
-按一次 Rec，机身进行四次电子快门曝光，利用手持时的自然微移，将第 2 至第 4 帧做亚像素配准，在 **Bayer RAW 数据上重建约 2,000 万像素**的图像。选 RAW 画质即可保存可后期处理的合成 ORF。适合静物、建筑或夜景等能保持构图和主体稳定的场景。
+按一次 Rec，机身进行四次电子快门曝光，利用手持时的自然微移，从四帧中选出三帧做亚像素配准，在 **Bayer RAW 数据上重建约 2,000 万像素**的图像。选 RAW 画质即可保存可后期处理的合成 ORF。适合静物、建筑或夜景等能保持构图和主体稳定的场景。
 
-拍摄思路与 OM-3 的手持 High Res Shot 相近，EP7HSL 在 E-P7 上以原生约 20 MP 重建，OM-3 原厂手持模式输出 50 MP RAW。受 E-P7 机身算力限制，合成和写卡可能用时数分钟。043 一次成功实拍的参考 ORF 与合成 ORF 文件时间相差 **4 分 04 秒**，046 尚无实机计时。多帧融合旨在改善暗部噪声和细节。**约 2.75 档信噪比增益及全画幅画质对比仍需同场景 RAW 实测。** [043 实拍记录](docs/ep7/EXPERIMENTAL_SD_043.md) · [OM-3 官方手册](https://learning.omsystem.com/OM-3/zz_html_manual/en/high_res_shot_140.html)
+049 复用已解包的 Bayer 样本，最多由三个处理器分段重建，并在平移配准失败时尝试拟合小幅旋转。约 600% 的提速及接近 OM-3 的合成耗时，仍待成功出片的完整计时和同条件对照。E-P7 输出约 20 MP RAW，OM-3 原厂手持模式输出 50 MP RAW。约 2.75 档信噪比增益仍待同场景 RAW 实测。[049 试用说明](docs/ep7/EXPERIMENTAL_SD_049.md) · [OM-3 官方手册](https://learning.omsystem.com/OM-3/zz_html_manual/en/high_res_shot_140.html)
 
 ## 功能用法
 
@@ -53,16 +53,16 @@ EP7HSL 基于 Olympus PEN E-P7 原厂固件 1.1（build 1100），为日常直�
 1. 收起内置闪光灯，在 **P／A／S／M** 档选择机械单张、减震单张或静音单张。在按钮功能里把 **Rec（◎功能）** 分配给 **Handheld 20M**。
 2. 需要合成 ORF 时，将画质设为 **RAW** 或 **RAW+JPEG**。半按实体快门对焦，松开后保持构图，短按一次 Rec。
 3. 第四次曝光时会启动进度条。拍完可以松开按键，等相机完成合成和写卡再关机或取卡。平时仍可通过实体快门正常拍摄。
-4. 046 按拍摄时的画质交给原厂记录流程，RAW+JPEG 预期输出同号的 ORF 和 JPG。043 已在实机写出可解码的合成 ORF。046 的进度显示、画质传递与作业交接通过离线回放，机身文件内容和写卡耗时仍待确认。[046 试用说明与机身报码](docs/ep7/EXPERIMENTAL_SD_046.md)
+4. 049 在三帧配准和采样条件满足后按当前画质保存，RAW+JPEG 输出一组同号文件。处理结束后半按并松开快门，可将分段计时导出到卡根目录的 EP7TIME.CSV。[049 试用说明与机身报码](docs/ep7/EXPERIMENTAL_SD_049.md)
 
 ## 刷机指南
 
-**仅适用于 Olympus PEN E-P7 原厂固件 1.1（build 1100）。** 046 为试用固件。刷机或运行异常可能导致黑屏、重启或相机无法使用，回刷依赖机身的 SD 更新入口仍可用。
+**仅适用于 Olympus PEN E-P7 原厂固件 1.1（build 1100）。** 049 为试用固件。刷机或运行异常可能导致黑屏、重启或相机无法使用，回刷依赖机身的 SD 更新入口仍可用。
 
-1. 下载并解压 **EP7HSL-046-EXPERIMENTAL-SD.zip**，准备电量充足的电池。[下载 046](https://github.com/JDui/oly_fw_analysis_ep7/releases/tag/ep7hsl-046)
+1. 下载并解压 **EP7HSL-049-EXPERIMENTAL-SD.zip**，准备电量充足的电池。[下载 049](https://github.com/JDui/oly_fw_analysis_ep7/releases/tag/ep7hsl-049)
 2. 将包内 `install/DCOLYMP` 文件夹复制到 SD 卡根目录，确认文件位于 `SD:/DCOLYMP/E1429999.BIN`。
 3. 相机关机后插卡，**按住 OK 开机**，指示灯亮起后松开 OK。更新期间保持供电，勿取卡。
-4. 等 **AF 指示灯由常亮转为快速闪烁**，关机并取出刷机卡，再正常开机。首次开机在版本菜单确认 **BODY 1.1v046**。
+4. 等 **AF 指示灯由常亮转为快速闪烁**，关机并取出刷机卡，再正常开机。首次开机在版本菜单确认 **BODY 1.1v049**。
 5. 要回刷原厂 1.1，将卡上的更新目录替换为包内 `restore-stock/DCOLYMP`，重复上述开机更新步骤。卡上每次只放一套更新文件。
 
 ## 前置项目鸣谢
@@ -73,20 +73,20 @@ EP7HSL 基于 Olympus PEN E-P7 原厂固件 1.1（build 1100），为日常直�
 
 ## English
 
-EP7HSL is experimental firmware for the **Olympus PEN E-P7** based on stock firmware 1.1 (build 1100). [Release 046 and SD package](https://github.com/JDui/oly_fw_analysis_ep7/releases/tag/ep7hsl-046)
+EP7HSL is experimental firmware for the **Olympus PEN E-P7** based on stock firmware 1.1 (build 1100). [Release 049 and SD package](https://github.com/JDui/oly_fw_analysis_ep7/releases/tag/ep7hsl-049)
 
 ### Features and controls
 
 - **Built-in flash drive switching.** Keep the camera in silent drive for everyday shooting. Raise the flash for indoor or backlit fill and the camera temporarily uses anti-shock single drive. Lower the flash to restore the previous silent drive, including the original burst speed. [Camera confirmation in 033](docs/ep7/EXPERIMENTAL_SD_033.md)
 - **HSL color wheels.** Open the COLOR wheel and press Delete to cycle through Saturation, Lightness and Hue. Select a sector with the front dial and adjust with the rear dial. INFO switches between one sector and ALL. Press OK to exit or hold OK to reset the current axis. COLOR 1–4 store settings independently.
 - **Automatic dynamic range enhancement.** In a COLOR 1–4 profile, open Highlight & Shadow and press INFO twice to reach **Area DR**. Turn either dial to select AUTO and press OK. The mode combines local tone adjustment with a gentler highlight curve for live view and JPEG. The estimate of about 14.8 stops of scene range in JPEG awaits measurement. [Area DR in 046](docs/ep7/EXPERIMENTAL_SD_046.md#auto-dr-高光)
-- **Rec Handheld 20M.** Lower the flash, use single drive in P/A/S/M, and assign **Handheld 20M** to Rec. Select RAW or RAW+JPEG for a composite ORF. Focus with a shutter half-press, release it, and press Rec once. The camera takes four exposures and registers and reconstructs frames two through four in Bayer RAW at roughly 20 MP. OM-3's handheld mode outputs 50 MP RAW. On the E-P7, processing and card writing can take minutes. The time between the reference and composite ORF timestamps in one successful 043 run was 4 minutes 4 seconds. The estimate of about 2.75 stops of SNR improvement and comparisons with full-frame cameras await matched RAW measurements. The 046 progress and record handoff passed offline replay. On-camera verification of 046 file output and timing is pending. [043 camera results](docs/ep7/EXPERIMENTAL_SD_043.md) · [046 trial notes](docs/ep7/EXPERIMENTAL_SD_046.md) · [OM-3 manual](https://learning.omsystem.com/OM-3/zz_html_manual/en/high_res_shot_140.html)
+- **Rec Handheld 20M.** Lower the flash, use single drive in P/A/S/M, and assign **Handheld 20M** to Rec. Select RAW or RAW+JPEG for a composite ORF. Focus with a shutter half-press, release it, and press Rec once. The camera takes four exposures and registers and reconstructs three of the four frames in Bayer RAW at roughly 20 MP. OM-3's handheld mode outputs 50 MP RAW. 049 uses shared Bayer unpacking, parallel reconstruction and a fallback for small rotations. End-to-end timing and a matched OM-3 comparison are pending. Half-press and release the shutter after processing to export EP7TIME.CSV. [049 trial notes](docs/ep7/EXPERIMENTAL_SD_049.md) · [OM-3 manual](https://learning.omsystem.com/OM-3/zz_html_manual/en/high_res_shot_140.html)
 
 ### Install from SD
 
-1. Extract **EP7HSL-046-EXPERIMENTAL-SD.zip** and charge the battery. Copy `install/DCOLYMP` to the SD card root so the update file is at `SD:/DCOLYMP/E1429999.BIN`.
+1. Extract **EP7HSL-049-EXPERIMENTAL-SD.zip** and charge the battery. Copy `install/DCOLYMP` to the SD card root so the update file is at `SD:/DCOLYMP/E1429999.BIN`.
 2. With the camera off, insert the card. Hold **OK** while turning the camera on. Release OK when the indicator lights. Keep the camera powered and the card inserted during the update.
-3. When the AF indicator changes from steady to rapid blinking, turn the camera off, remove the update card, and start normally. Confirm **BODY 1.1v046** in the version menu.
+3. When the AF indicator changes from steady to rapid blinking, turn the camera off, remove the update card, and start normally. Confirm **BODY 1.1v049** in the version menu.
 4. To reinstall stock 1.1, replace the update directory on the card with `restore-stock/DCOLYMP` and repeat the procedure. Flashing can leave the camera unusable. Stock restoration requires a working SD update path.
 
 ### Acknowledgments
