@@ -133,7 +133,7 @@ def overlay_recipe():
     return SimpleNamespace(stem=STEM, modules=MODULES, defines=list(DEFINES), entry=ENTRY,
                            strategy=STRATEGY, native=dict(NATIVE), calls=list(CALLS),
                            jumps=list(JUMPS), pointers=list(POINTERS), literals=list(LITERALS),
-                             code_start=CODE_START, extra_sources=[], generated_assembly={}, asm_defines={},
+                             code_start=CODE_START, extra_code=None, extra_sources=[], generated_assembly={}, asm_defines={},
                            generated_headers={'single_dr_gamma_tables.inc': target_table_source})
 
 
@@ -178,9 +178,19 @@ def build(prefix, baseline, out, *, recipe=None):
 
     script = out / 'single-dr.ld'
     code_end = next(high for low, high in CODE if low <= recipe.code_start < high)
+    banks = {'.ep7dr_code': recipe.code_start}
+    extra = ''
+    if recipe.extra_code:
+        start, names = recipe.extra_code
+        end = next(high for low, high in CODE if low <= start < high)
+        banks['.ep7dr_extra'] = start
+        inputs = ' '.join(f'*{name}.o(.text .text.* .rodata .rodata.*)' for name in names)
+        extra = (f'.ep7dr_extra {start:#x} : {{ {inputs} }}\n'
+                 f'    ASSERT(. <= {end:#x}, "extra code overflow")')
     script.write_text(f'OUTPUT_ARCH(mn10300)\nENTRY({recipe.entry})\n' +
                       ''.join(f'{name} = {address:#x};\n' for name, address in bindings.items()) +
                       f'''SECTIONS {{
+    {extra}
     .ep7dr_code {recipe.code_start:#x} : {{ *(.text .text.* .rodata .rodata.*) }}
     .ep7dr_state {STATE_START:#x} (NOLOAD) : {{ *(.bss .bss.* COMMON) }}
     .data : {{ *(.data .data.*) }}
@@ -198,12 +208,8 @@ ASSERT(ADDR(.ep7dr_state) + SIZEOF(.ep7dr_state) <= {STATE_END:#x}, "state overf
                                 for name, row in syms.items()})
     linked = {row['name']: row for row in sections(prefix, elf)
               if 'ALLOC' in row['flags'] and row['size']}
-    if set(linked) != {'.ep7dr_code', '.ep7dr_state'}:
+    if set(linked) != set(banks) | {'.ep7dr_state'}:
         raise ValueError('unexpected allocated ELF section')
-    code = out / 'single-dr.code.bin'
-    subprocess.run([prefix + 'objcopy', '-O', 'binary', '-j', '.ep7dr_code',
-                    str(elf), str(code)], check=True)
-    code_bytes = code.read_bytes()
     state = linked['.ep7dr_state']
     state_image = RAM_IMAGE_START + state['address'] - RAM_START
     if ('CONTENTS' in state['flags'] or any(image[state_image - BASE:
@@ -216,7 +222,17 @@ ASSERT(ADDR(.ep7dr_state) + SIZEOF(.ep7dr_state) <= {STATE_END:#x}, "state overf
             raise ValueError(f'015 preimage mismatch at {address:#010x}')
         image[index:index + len(data)] = data
 
-    overlay(recipe.code_start, b'\xff' * len(code_bytes), code_bytes)
+    extents = {}
+    for section, address in banks.items():
+        key = 'code' if section == '.ep7dr_code' else 'extra_code'
+        code = out / f'single-dr.{key}.bin'
+        subprocess.run([prefix + 'objcopy', '-O', 'binary', '-j', section,
+                        str(elf), str(code)], check=True)
+        content = code.read_bytes()
+        if linked[section]['address'] != address or linked[section]['size'] != len(content):
+            raise ValueError(f'inconsistent code extent for {section}')
+        overlay(address, b'\xff' * len(content), content)
+        extents[key] = dict(address=hex(address), bytes=len(content))
     patches = []
     for site, before, target, *args in recipe.calls + recipe.jumps + recipe.pointers:
         instruction = {'target_symbol': f'ep7dr_{target}_bridge'}
@@ -240,7 +256,7 @@ ASSERT(ADDR(.ep7dr_state) + SIZEOF(.ep7dr_state) <= {STATE_END:#x}, "state overf
     output.write_bytes(image)
     save(out / 'report.json', dict(
         status='NON-INSTALLABLE laboratory decoded image', baseline='015', strategy=recipe.strategy,
-        image=output.name, code=dict(address=hex(recipe.code_start), bytes=len(code_bytes)),
+        image=output.name, **extents,
         state=dict(address=hex(state['address']), bytes=state['size']), patches=patches,
         limits=['Loaded code padding and uncached RAM ownership are unqualified on-camera.',
                 'Legacy/invalid HDR tags decode as OFF. INFO uses the original ACTIVE/bank records.',

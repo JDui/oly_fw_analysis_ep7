@@ -70,15 +70,27 @@ def audit_overlay(baseline, candidate, tested, reference_package, stock, prefix,
                 '015 ELF section differs from baseline')
     elf = candidate/report['image'].replace('.decoded-main.bin', '.elf')
     actual = {row['name']: row for row in sections(prefix, elf) if row['size'] and 'ALLOC' in row['flags']}
-    require(set(actual) == {'.ep7dr_code', '.ep7dr_state'}, 'unexpected overlay section')
-    symbols(prefix, elf)  # Also rejects unresolved symbols; no hash calculation.
-    code = elf_bytes(prefix, elf, '.ep7dr_code')
-    address = int(report['code']['address'], 16)
-    require(actual['.ep7dr_code']['address'] == address and len(code) == report['code']['bytes'],
-            'overlay code extent differs')
+    view = copy.deepcopy(old)
+    banks = {'.ep7dr_code': report['code']}
+    if 'extra_code' in report:
+        banks['.ep7dr_extra'] = report['extra_code']
+    require(set(actual) == set(banks) | {'.ep7dr_state'}, 'unexpected overlay section')
+    symbols(prefix, elf)
     expected = bytearray(original)
-    require(expected[address-BASE:address-BASE+len(code)] == b'\xff'*len(code), 'overlay code collision')
-    expected[address-BASE:address-BASE+len(code)] = code
+    for section, extent in banks.items():
+        code = elf_bytes(prefix, elf, section)
+        address = int(extent['address'], 16)
+        require(actual[section]['address'] == address and len(code) == extent['bytes'] == actual[section]['size'],
+                'overlay code extent differs')
+        bank = next((row for row in view['layout'] if row['section'].startswith('.ep7_code') and
+                     int(row['end'], 16) <= address and
+                     address + len(code) <= int(row['start'], 16) + row['capacity']), None)
+        require(bank is not None, 'highlight code exceeds a reserved code bank')
+        require(expected[address-BASE:address-BASE+len(code)] == b'\xff'*len(code), 'overlay code collision')
+        expected[address-BASE:address-BASE+len(code)] = code
+        bank['end'] = hex(address+len(code))
+        bank['bytes'] = address+len(code)-int(bank['start'],16)
+        bank['remaining'] = bank['capacity'] - bank['bytes']
     state = actual['.ep7dr_state']
     old_symbols = read_json(baseline/'symbols.json')
     require('CONTENTS' not in state['flags'] and state['address'] == int(report['state']['address'],16) and
@@ -97,17 +109,6 @@ def audit_overlay(baseline, candidate, tested, reference_package, stock, prefix,
     require(bytes(expected) == data, 'bytes outside the declared overlay changed')
     require(data[:0x60030000-BASE] == stock[:0x60030000-BASE], 'boot prefix changed')
 
-    # A normalized placement view describes the composition of both ELFs.
-    # The selected early bank includes the original 015 code, FF gap and new
-    # code. No original build flags or evidence reports are rewritten.
-    view = copy.deepcopy(old)
-    bank = next((row for row in view['layout'] if row['section'].startswith('.ep7_code') and
-                 int(row['end'], 16) <= address and
-                 address + len(code) <= int(row['start'], 16) + row['capacity']), None)
-    require(bank is not None, 'highlight code exceeds a reserved code bank')
-    bank['end'] = hex(address+len(code))
-    bank['bytes'] = address+len(code)-int(bank['start'],16)
-    bank['remaining'] = bank['capacity'] - bank['bytes']
     private = next(row for row in view['layout'] if row['section'] == '.ep7_private')
     private['bss_bytes'] = state['address']+state['size']-RAM_START-4
     private['remaining'] = RAM_BYTES-4-private['bss_bytes']
@@ -186,7 +187,7 @@ def deliver(args):
     require(args.rec_handheld == bool(tested.get('rec_handheld')),
             'candidate Rec mode differs from the requested package')
     require(release not in ('035', '036', '037', '038', '039', '040', '041', '042', '043', '044',
-                            '045', '046', '047', '048', '049') or args.rec_handheld,
+                            '045', '046', '047', '048', '049', '050', '051', '052') or args.rec_handheld,
             'handheld releases require --rec-handheld')
     args.area_dr = args.area_dr or args.rec_handheld
     require(args.area_dr == bool(tested.get('area_dynamic_range')),
@@ -293,11 +294,14 @@ def deliver(args):
                 'The stock return file needs a working updater and is not independent recovery.',
                 'Curve strength does not establish a measured EV or dynamic range improvement.'])
     if args.rec_handheld:
+        manifest['raw_crop'] = build['raw_crop']
+        manifest['teleconverter'] = build['teleconverter']
+        manifest['limits'].append('Cropped ORF compression, playback and decoder compatibility await camera validation.')
         manifest['rec_handheld'] = {key: value for key, value in build['rec_handheld'].items()
                                     if key not in ('installable', 'body_status_symbol')}
         manifest['rec_handheld']['camera_capture_verified'] = False
         manifest['limits'].append('Record replay models sensor buffers, Bayer merge results, compression and SD I/O. '
-                                  'Real 20 MP ORF output, processing time and capture recovery await camera validation.')
+                                  'Real 20 MP and 2x 5 MP ORF output, processing time and capture recovery await camera validation.')
     elif args.rec_hdr:
         manifest['rec_hdr'] = {key: build['rec_hdr'][key] for key in
                                ('button_sid', 'function', 'native_recipe', 'frames', 'shutter', 'focus', 'scope')}

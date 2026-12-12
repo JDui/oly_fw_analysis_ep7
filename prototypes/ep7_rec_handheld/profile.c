@@ -153,6 +153,10 @@ static char *field(char *dest, uint32_t value, char separator)
  * Reading a log never depends on a photo having been saved. */
 void ep7hr_profile_export(void)
 {
+    /* This hook observes the physical half press. Never use it to advance
+     * the capture or write the card while the RAW queue is still pending. */
+    if (profile.owner && !profile.result && seen(HR_TAKE_4) && !seen(HR_RAW_READY))
+        ep7hr_profile_mark(HR_HALF_BEFORE_RAW);
     if (!export_pending || !profile.result || ep7hr_capture_owner || ep7hr_writing)
         return;
     if (profile.result == NATIVE_HANDOFF && seen(HR_IMAGE_BEGIN) && !seen(HR_FILE_END))
@@ -164,8 +168,9 @@ void ep7hr_profile_export(void)
         "rec_to_shoot_idle_ticks,rec_to_record_done_ticks,rec_to_ready_boundary_ticks,"
         "tried_2,matched_2,phase_2,tried_3,matched_3,phase_3,"
         "rec_to_take1_ticks,rec_to_take2_ticks,rec_to_take3_ticks,rec_to_take4_ticks,"
-        "rec_to_first_record_job_ticks,local_2,local_3\r\n";
-    char buffer[sizeof(header) + 29 * 11 + 1];
+        "rec_to_first_record_job_ticks,local_2,local_3,"
+        "rec_to_group_ready_ticks,group_to_raw_ticks,rec_to_early_half_press_ticks\r\n";
+    char buffer[sizeof(header) + 32 * 11 + 1];
     char *dest = buffer;
     for (unsigned i = 0; i < sizeof(header) - 1; i++)
         *dest++ = header[i];
@@ -181,6 +186,7 @@ void ep7hr_profile_export(void)
         stamp(HR_TAKE_1), stamp(HR_TAKE_2), stamp(HR_TAKE_3), stamp(HR_TAKE_4),
         stamp(HR_RECORD_ENTER),
         profile.alignment[0] >> 12, profile.alignment[1] >> 12,
+        stamp(HR_GROUP_READY), interval(HR_GROUP_READY, HR_RAW_READY), stamp(HR_HALF_BEFORE_RAW),
     };
     for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i++)
         dest = field(dest, values[i], i + 1 == sizeof(values) / sizeof(values[0]) ? '\r' : ',');

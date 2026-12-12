@@ -39,6 +39,7 @@ enum {
 /* CPU addresses for uncached camera RAM. The compression worker sees the
  * same buffers on the image bus. Slots remain owned by the record task. */
 static const Ep7HandheldGeometry geometry = {RAW_WIDTH, RAW_HEIGHT, 16, 16, 5184, 3888};
+static unsigned tele;
 static Ep7HandheldScratch scratch;
 
 volatile uint32_t ep7hr_capture_owner;
@@ -104,6 +105,7 @@ int ep7hr_arm(uint32_t owner)
     frames_started = 0;
     record_claimed = 0;
     record_result = 0;
+    tele = 0;
     ep7hr_capture_owner = owner;
     ep7hr_profile_arm(owner);
     return 1;
@@ -148,10 +150,17 @@ static int wait_for_raw_jobs(void)
     /* Only the first job is out of the mailbox. The remaining jobs
      * are enqueued after each RAW buffer's in-place correction. */
     uint32_t mailbox[3];
-    for (unsigned attempt = 0; attempt < 100; attempt++) {
-        if (!ep7hr_queue_status(REG16(REC_IMAGE_MBX), mailbox) && mailbox[1] >= BURST_FRAMES - 1)
-            return 1;
-        ep7hr_delay(50);
+    unsigned ready = 0;
+    for (unsigned attempt = 0; attempt < 500; attempt++) {
+        if (!ep7hr_queue_status(REG16(REC_IMAGE_MBX), mailbox)) {
+            if (mailbox[1] >= BURST_FRAMES - 1)
+                return 1;
+            if (mailbox[1] > ready) {
+                ready = mailbox[1];
+                ep7hr_progress(16 + 5 * ready);
+            }
+        }
+        ep7hr_delay(10);
     }
     return 0;
 }
@@ -169,10 +178,17 @@ enum {
     STRIDE = RAW_BYTES / RAW_HEIGHT,
     SWEEP_BYTES = 16384,
     CACHE_ALIAS_DELTA = 0x40000000,
-    WORK_BYTES = STRIP_ROWS * STRIDE + SWEEP_BYTES,
     WORKERS = 3,
     BAND_ROWS = (RAW_HEIGHT / WORKERS / STRIP_ROWS) * STRIP_ROWS,
+    TELE_BAND = TELE_ROWS / WORKERS,
 };
+
+_Static_assert(TELE_BAND * WORKERS == TELE_ROWS && TELE_BAND % STRIP_ROWS == 0, "tele band");
+_Static_assert(TELE_PITCH % 16 == 0 && TELE_BYTE_OFFSET % 16 == 0, "packed copy alignment");
+
+static unsigned row_count(void) { return tele ? TELE_ROWS : RAW_HEIGHT; }
+static unsigned strip_bytes(void) { return STRIP_ROWS * (tele ? TELE_PITCH : STRIDE); }
+static unsigned work_bytes(void) { return strip_bytes() + SWEEP_BYTES; }
 
 _Static_assert(sizeof(Ep7HandheldRenderScratch) <= SWEEP_BYTES, "tile scratch exceeds its pool allocation");
 
@@ -185,16 +201,42 @@ void ep7hr_sweep(const volatile uint32_t *storage)
         (void)storage[i];
 }
 
-static void copy_strip(uintptr_t dest, const uint8_t *strip)
+static void copy_aligned(uintptr_t dest, const uint8_t *strip, unsigned bytes)
 {
     uint32_t *out = (uint32_t *)dest;
     const uint32_t *source = (const uint32_t *)strip;
-    for (unsigned i = 0; i < STRIP_ROWS * STRIDE / sizeof(*out); i += 4) {
+    for (unsigned i = 0; i < bytes / sizeof(*out); i += 4) {
         out[i] = source[i];
         out[i + 1] = source[i + 1];
         out[i + 2] = source[i + 2];
         out[i + 3] = source[i + 3];
     }
+}
+
+/* The native JPEG/ORF workers still own full-pitch slots. Only the
+ * central packed groups are committed. ORF compression removes the
+ * alignment margin using the same crop descriptor as a regular 2x shot. */
+static uintptr_t slot_offset(unsigned row)
+{
+    return tele ? (TELE_TOP + row) * STRIDE + TELE_BYTE_OFFSET : row * STRIDE;
+}
+
+static void store_strip(uintptr_t dest, const uint8_t *src, unsigned src_pitch)
+{
+    if (!tele) {
+        copy_aligned(dest, src, STRIP_ROWS * STRIDE);
+        return;
+    }
+    for (unsigned i = 0; i < STRIP_ROWS; i++)
+        copy_aligned(dest + i * STRIDE, src + i * src_pitch, TELE_PITCH);
+}
+
+static int render_strip(const Ep7HandheldStack *stack, uint8_t *strip, unsigned first)
+{
+    void *work = strip + strip_bytes();
+    if (tele)
+        return ep7_handheld_tele_rows(stack, strip, first, work);
+    return ep7_handheld_render_rows_scratch(&geometry, stack, strip, first, first + STRIP_ROWS, 22, work);
 }
 
 /* Overwrite the fourth exposure only after reading every source row for this
@@ -204,13 +246,12 @@ unsigned ep7hr_merge_stripe(const Ep7HandheldStack *stack, uint8_t *strip,
                            unsigned done, unsigned end, int reverse, uintptr_t output)
 {
     for (; done < end; done += STRIP_ROWS) {
-        unsigned first = reverse ? RAW_HEIGHT - done - STRIP_ROWS : done;
+        unsigned first = reverse ? row_count() - done - STRIP_ROWS : done;
         if (!record_group_still_owned())
             return REC_GROUP_INCOMPLETE;
-        if (!ep7_handheld_render_rows_scratch(&geometry, stack, strip, first, first + STRIP_ROWS, 22,
-                                             (Ep7HandheldRenderScratch *)(strip + STRIP_ROWS * STRIDE)))
+        if (!render_strip(stack, strip, first))
             return REC_SAVE_FAILED;
-        copy_strip(output + first * STRIDE, strip);
+        store_strip(output + slot_offset(first), strip, TELE_PITCH);
         ep7hr_delay(1);
     }
     return 0;
@@ -222,7 +263,8 @@ static unsigned reconstruct(const Ep7HandheldStack *stack, uint8_t *strip,
                             uintptr_t alias, uintptr_t unused_slot)
 {
     const uintptr_t save_slot = RAW_BASE + (BURST_FRAMES - 1) * RAW_BYTES;
-    stage_output = save_slot;
+    /* Keep all cropped inputs immutable, even in the one-worker fallback. */
+    stage_output = tele ? unused_slot : save_slot;
     int reverse = 0;
     for (unsigned i = 0; i < stack->count; i++) {
         if (stack->frames[i].roll_q14)
@@ -230,19 +272,23 @@ static unsigned reconstruct(const Ep7HandheldStack *stack, uint8_t *strip,
         if (stack->frames[i].raw == (const uint8_t *)(save_slot - alias))
             reverse = stack->frames[i].y_q4 < 0;
     }
-    for (unsigned done = 0; done < RAW_HEIGHT; done += 128) {
-        unsigned end = done + 128 < RAW_HEIGHT ? done + 128 : RAW_HEIGHT;
+    unsigned rows = row_count();
+    for (unsigned done = 0; done < rows; done += 128) {
+        unsigned end = done + 128 < rows ? done + 128 : rows;
         unsigned failure = ep7hr_merge_stripe(stack, strip, done, end, reverse, stage_output);
         if (failure)
             return failure;
-        ep7hr_progress(52 + 236 * end / RAW_HEIGHT);
+        ep7hr_progress(52 + 220 * end / rows);
     }
     return ep7hr_copy_composite(alias);
 }
 
 /* Use the unselected native frame for disjoint row ranges. If a selected
  * frame is the save slot, copy back only after all its readers return. */
-static const unsigned band_rows[WORKERS + 1] = {0, BAND_ROWS, 2 * BAND_ROWS, RAW_HEIGHT};
+static unsigned band_start(unsigned band)
+{
+    return band == WORKERS ? row_count() : band * (tele ? TELE_BAND : BAND_ROWS);
+}
 struct {
     volatile unsigned ticket, active, next_row, error;
 } ep7hr_bands[WORKERS];
@@ -255,8 +301,8 @@ static unsigned used_frames, selected_workers;
 static void band_progress(void)
 {
     unsigned rows = ep7hr_bands[0].next_row + ep7hr_bands[1].next_row + ep7hr_bands[2].next_row -
-                    band_rows[1] - band_rows[2];
-    unsigned fill = 52 + 220 * rows / RAW_HEIGHT;
+                    band_start(1) - band_start(2);
+    unsigned fill = 52 + 220 * rows / row_count();
     if (fill >= shown + 6) {
         shown = fill;
         ep7hr_progress(fill);
@@ -265,23 +311,22 @@ static void band_progress(void)
 
 static unsigned render_band(unsigned band, unsigned ticket)
 {
-    uint8_t *strip = private_strips + band * WORK_BYTES;
-    const volatile uint32_t *evict = (const volatile uint32_t *)(strip + STRIP_ROWS * STRIDE);
+    uint8_t *strip = private_strips + band * work_bytes();
+    const volatile uint32_t *evict = (const volatile uint32_t *)(strip + strip_bytes());
     ep7hr_sweep(evict);
     unsigned error = 0;
-    for (unsigned y = ep7hr_bands[band].next_row; y < band_rows[band + 1]; y += STRIP_ROWS) {
+    for (unsigned y = ep7hr_bands[band].next_row; y < band_start(band + 1); y += STRIP_ROWS) {
         if (ticket && ep7hr_bands[band].ticket != ticket)
             break;
         if (!record_group_still_owned()) {
             error = REC_GROUP_INCOMPLETE;
             break;
         }
-        if (!ep7_handheld_render_rows_scratch(&geometry, &shared_stack, strip, y, y + STRIP_ROWS, 22,
-                                             (Ep7HandheldRenderScratch *)(strip + STRIP_ROWS * STRIDE))) {
+        if (!render_strip(&shared_stack, strip, y)) {
             error = REC_SAVE_FAILED;
             break;
         }
-        copy_strip(stage_output + y * STRIDE, strip);
+        store_strip(stage_output + slot_offset(y), strip, TELE_PITCH);
         ep7hr_bands[band].next_row = y + STRIP_ROWS;
         if (!ticket && !(y & 127u))
             band_progress();
@@ -312,10 +357,13 @@ unsigned ep7hr_copy_composite(uintptr_t alias)
     if (stage_output == output)
         return record_group_still_owned() ? REC_NATIVE_HANDOFF : REC_GROUP_INCOMPLETE;
     ep7hr_progress(272);
-    for (unsigned y = 0; y < RAW_HEIGHT; y += STRIP_ROWS) {
+    for (unsigned y = 0; y < row_count(); y += STRIP_ROWS) {
         if (!record_group_still_owned())
             return REC_GROUP_INCOMPLETE;
-        copy_strip(output + y * STRIDE, (const uint8_t *)(stage_output - alias + y * STRIDE));
+        uintptr_t off = slot_offset(y);
+        store_strip(output + off, (const uint8_t *)(stage_output - alias + off), STRIDE);
+        if (y && !(y & 511u))
+            ep7hr_progress(272 + 44 * y / row_count());
         if (!(y & 15u))
             ep7hr_delay(1);
     }
@@ -338,7 +386,7 @@ unsigned ep7hr_reconstruct_parallel(const Ep7HandheldStack *stack, uint8_t *stri
     if (!merge_epoch)
         merge_epoch = 4;
     for (unsigned band = 0; band < WORKERS; band++) {
-        ep7hr_bands[band].next_row = band_rows[band];
+        ep7hr_bands[band].next_row = band_start(band);
         ep7hr_bands[band].error = 0;
     }
     __asm__ volatile ("" ::: "memory");
@@ -359,11 +407,11 @@ unsigned ep7hr_reconstruct_parallel(const Ep7HandheldStack *stack, uint8_t *stri
             ep7hr_delay(20);
         }
         ep7hr_bands[band].ticket = 0;
-        if (ep7hr_bands[band].next_row > band_rows[band])
+        if (ep7hr_bands[band].next_row > band_start(band))
             selected_workers++;
         if (!error)
             error = ep7hr_bands[band].error;
-        if (!error && ep7hr_bands[band].next_row < band_rows[band + 1])
+        if (!error && ep7hr_bands[band].next_row < band_start(band + 1))
             error = render_band(band, 0);
     }
     return error ? error : ep7hr_copy_composite(CACHE_ALIAS_DELTA);
@@ -378,7 +426,7 @@ static int register_frames(const uint8_t *const *inputs, Ep7HandheldStack *stack
         unsigned count = BURST_FRAMES - pass;
         for (unsigned i = 0; i < count; i++)
             ordered[i] = inputs[orders[pass][i]];
-        unsigned retained = ep7_handheld_prepare(&geometry, ordered, count, &scratch, stack, candidate_done);
+        unsigned retained = ep7_handheld_prepare(tele ? &ep7_tele_geometry : &geometry, ordered, count, &scratch, stack, candidate_done);
         unsigned tried = 0, matched = 0, phases = 0, local = 0;
         for (unsigned i = 1; i < count; i++) {
             unsigned to = orders[pass][i];
@@ -424,10 +472,10 @@ static unsigned merge_burst(uint8_t kind)
     for (unsigned i = 0; i < BURST_FRAMES; i++)
         cancel[frame_ids[i] * 2] = 1;
     ep7hr_progress(32);
-    unsigned bytes = REG32(0x8050u) == 0 ? WORKERS * WORK_BYTES : WORK_BYTES;
+    unsigned bytes = REG32(0x8050u) == 0 ? WORKERS * work_bytes() : work_bytes();
     uint8_t *strip = ep7hr_pool_get(bytes);
-    if (!strip && bytes != WORK_BYTES) {
-        bytes = WORK_BYTES;
+    if (!strip && bytes != work_bytes()) {
+        bytes = work_bytes();
         strip = ep7hr_pool_get(bytes);
     }
     if (!strip)
@@ -435,7 +483,7 @@ static unsigned merge_burst(uint8_t kind)
     uintptr_t alias = 0;
     if ((uintptr_t)strip >= 0xa0000000u && (uintptr_t)strip <= 0xc0000000u - bytes) {
         alias = CACHE_ALIAS_DELTA;
-        ep7hr_sweep((const volatile uint32_t *)((uintptr_t)strip + STRIP_ROWS * STRIDE - alias));
+        ep7hr_sweep((const volatile uint32_t *)((uintptr_t)strip + strip_bytes() - alias));
     }
     const uint8_t *inputs[BURST_FRAMES];
     for (unsigned i = 0; i < BURST_FRAMES; i++)
@@ -459,7 +507,7 @@ static unsigned merge_burst(uint8_t kind)
         for (unsigned i = 0; i < BURST_FRAMES; i++) {
             if (!(used_frames & (1u << i))) {
                 uintptr_t stage = RAW_BASE + i * RAW_BYTES;
-                status = alias && bytes > WORK_BYTES ? ep7hr_reconstruct_parallel(&stack, work, stage) :
+                status = alias && bytes > work_bytes() ? ep7hr_reconstruct_parallel(&stack, work, stage) :
                                                        reconstruct(&stack, work, alias, stage);
                 break;
             }
@@ -472,7 +520,7 @@ static unsigned merge_burst(uint8_t kind)
     }
 done:
     if (alias)
-        ep7hr_sweep((const volatile uint32_t *)((uintptr_t)strip + STRIP_ROWS * STRIDE - alias));
+        ep7hr_sweep((const volatile uint32_t *)((uintptr_t)strip + strip_bytes() - alias));
     ep7hr_pool_put(strip);
     return status;
 }
@@ -506,6 +554,20 @@ static int wait_for_frame_group(unsigned first_handle)
     }
 }
 
+uintptr_t ep7hr_jpeg_size(uintptr_t job, uint16_t *saved)
+{
+    uintptr_t cap = REG32(job + JOB_EXIF);
+    unsigned aspect = *(const uint8_t *)(job + 283);
+    if (!cap || REG16(job + JOB_MODE) != MODE_NORMAL ||
+        *(const uint8_t *)(job + 298) != 1 || aspect < 1 || aspect > 9)
+        return 0;
+    if (REG16(cap + 24042) != 200)
+        return 0;
+    *saved = REG16(cap + 24028);
+    REG16(cap + 24028) = EP7HR_TELE_SIZE;
+    return cap + 24028;
+}
+
 void ep7hr_job_setup(uintptr_t context, uintptr_t capture)
 {
     if (!context || !capture)
@@ -532,18 +594,23 @@ void ep7hr_job_setup(uintptr_t context, uintptr_t capture)
          * before all four buffers could be latched together. */
         if (record_result != REC_NATIVE_HANDOFF)
             REG32(CANCEL_TABLE + kind * 216u + handle * 8u) = 1;
+        /* The composite occupies the original center. Preserve the native
+         * 200% marker for both the JPEG scaler and the physical ORF crop. */
         return;
     }
     if (group != FIRST_GROUP_FRAME)
         return;
     record_claimed = 1;
+    tele = REG16(capture + 24042) == 200;
     ep7hr_writing = 1;
     ep7hr_profile_mark(HR_RECORD_ENTER);
-    ep7hr_progress(8);
+    ep7hr_progress(12);
     used_frames = selected_workers = 0;
     unsigned final_handle = 0;
     record_result = REC_GROUP_INCOMPLETE;
     if (wait_for_frame_group(handle)) {
+        ep7hr_profile_mark(HR_GROUP_READY);
+        ep7hr_progress(16);
         final_handle = frame_ids[BURST_FRAMES - 1];
         ep7rec_status = REC_MERGE;
         record_result = merge_burst(kind);

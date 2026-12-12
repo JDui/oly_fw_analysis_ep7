@@ -14,7 +14,7 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
     flash_drive = flash_drive or area_dr
     rec_hdr = rec_hdr or flash_drive
     if release is None:
-        release = ('049' if rec_handheld else '034' if area_dr else '033' if flash_drive else
+        release = ('052' if rec_handheld else '034' if area_dr else '033' if flash_drive else
                    '032' if rec_hdr else '023')
     if len(release) != 3 or not release.isascii() or not release.isdigit():
         raise ValueError('release must be three ASCII digits')
@@ -123,7 +123,20 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
                       selector_bypass_observed=True)
     if rec_handheld:
         report['area_dynamic_range']['color_auto_shoulder'] = True
-        report['rec_handheld'] = dict(button_sid=48, function=473, label='Handheld 20M',
+        report['teleconverter'] = dict(normal_jpeg='half native large dimensions per axis',
+                                       reset_at_first_settings_session=True,
+                                       handheld_input=[2592, 1944], handheld_output=[2592, 1944],
+                                       method='register and merge only the 2x center at native Bayer sampling',
+                                       work_pitch=4160, output_strips=486,
+                                       camera_verified=False)
+        report['raw_crop'] = dict(scope='normal still ORF writer (0x1001)',
+                                  source='per-capture aspect and digital zoom',
+                                  large_sizes=ep7_rec_handheld_patch.ASPECT_SIZES,
+                                  zoom_percent=[100, 200], downsample=False,
+                                  fallback='keep full sensor frame when workspace unavailable',
+                                  camera_verified=False)
+        report['rec_handheld'] = dict(button_sid=48, button_sids={'Rec': 48, 'AEL/AFL': 47},
+                                      function=473, label='Handheld 20M',
                                       native_frames=4, combined_frames_min=3, combined_frames_max=3,
                                       shutter='temporary electronic burst from a single-shot drive',
                                       quality='selected native still quality', focus='use current focus',
@@ -131,7 +144,7 @@ def build(prefix, baseline, out, release=None, *, rec_hdr=False, flash_drive=Fal
                                       sampling='natural handheld motion, neutral commanded sensor offset',
                                       registration='global translation in quarter sensor pixels',
                                       reconstruction='tiled directional two-tap Bayer projection with gated residuals',
-                                      workers_max=3, progress='explicit front-buffer present',
+                                      workers_max=3, progress='native review time off during burst, queue and strip progress',
                                       frame_selection='three qualified frames selected from four',
                                       registration_fields='translation and small roll from verified local matches',
                                       profiling='EP7TIME.CSV with native scheduler ticks',

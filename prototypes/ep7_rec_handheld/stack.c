@@ -609,7 +609,7 @@ static void blend_tile(uint32_t *acc, const uint32_t *reference,
     }
 }
 
-static void merge_tile(const Ep7HandheldStack *stack, const Phase *phases, uint8_t *dest, unsigned stride,
+static void merge_tile(const Ep7HandheldStack *stack, const Phase *phases, uint8_t *dest, unsigned stride, unsigned pitch,
                        unsigned x, unsigned y, unsigned groups, unsigned rows, unsigned noise_floor,
                        Ep7HandheldRenderScratch *scratch)
 {
@@ -634,7 +634,7 @@ static void merge_tile(const Ep7HandheldStack *stack, const Phase *phases, uint8
 
     unsigned first = x / GROUP_PIXELS * GROUP_BYTES;
     const uint8_t *ref = stack->frames[0].raw + y * stride + first;
-    for (unsigned row = 0; row < rows; row++, dest += stride, ref += stride) {
+    for (unsigned row = 0; row < rows; row++, dest += pitch, ref += stride) {
         const uint32_t *values = acc + row * TILE_PAIRS;
         for (unsigned group = 0; group < groups; group++) {
             uint8_t *packed = dest + group * GROUP_BYTES;
@@ -657,16 +657,19 @@ static int separate_buffers(const void *a, const void *b, unsigned length)
     return (x > y ? x - y : y - x) >= length;
 }
 
-int ep7_handheld_render_rows_scratch(const Ep7HandheldGeometry *geometry,
+static int render_window(const Ep7HandheldGeometry *geometry,
                                     const Ep7HandheldStack *stack, uint8_t *output,
                                     unsigned first, unsigned last, unsigned noise_floor,
-                                    Ep7HandheldRenderScratch *scratch)
+                                    Ep7HandheldRenderScratch *scratch,
+                                    unsigned start_byte, unsigned pitch)
 {
     if (!valid_geometry(geometry) || !stack || !output || !scratch || first > last || last > geometry->height ||
         stack->count < 1 || stack->count > EP7_HANDHELD_MAX_FRAMES || noise_floor > RAW_MAX)
         return 0;
 
     unsigned stride = row_bytes(geometry);
+    if (!pitch)
+        pitch = stride;
     int rotating = 0;
     int center_x = (int)(geometry->left + geometry->right) / 2;
     int center_y = (int)(geometry->top + geometry->bottom) / 2;
@@ -715,21 +718,21 @@ int ep7_handheld_render_rows_scratch(const Ep7HandheldGeometry *geometry,
         active_first = active_last = last;
     const uint8_t *reference = stack->frames[0].raw;
     for (unsigned row = first; row < last; row++) {
-        uint8_t *dest = output + (row - first) * stride;
-        const uint8_t *source = reference + row * stride;
+        uint8_t *dest = output + (row - first) * pitch;
+        const uint8_t *source = reference + row * stride + start_byte;
         if (row < active_first || row >= active_last) {
-            copy_bytes(dest, source, stride);
+            copy_bytes(dest, source, pitch);
         } else {
-            unsigned left_byte = aligned_left / GROUP_PIXELS * GROUP_BYTES;
-            unsigned right_byte = aligned_right / GROUP_PIXELS * GROUP_BYTES;
+            unsigned left_byte = aligned_left / GROUP_PIXELS * GROUP_BYTES - start_byte;
+            unsigned right_byte = aligned_right / GROUP_PIXELS * GROUP_BYTES - start_byte;
             copy_bytes(dest, source, left_byte);
-            copy_bytes(dest + right_byte, source + right_byte, stride - right_byte);
+            copy_bytes(dest + right_byte, source + right_byte, pitch - right_byte);
         }
     }
     unsigned tile_groups = rotating ? TILE_GROUPS / 2 : TILE_GROUPS;
     for (unsigned y = active_first; y < active_last; y += TILE_ROWS) {
         unsigned rows = active_last - y < TILE_ROWS ? active_last - y : TILE_ROWS;
-        uint8_t *dest = output + (y - first) * stride + aligned_left / GROUP_PIXELS * GROUP_BYTES;
+        uint8_t *dest = output + (y - first) * pitch + (aligned_left / GROUP_PIXELS * GROUP_BYTES - start_byte);
         for (unsigned x = aligned_left; x < aligned_right; x += tile_groups * GROUP_PIXELS) {
             unsigned groups = (aligned_right - x) / GROUP_PIXELS;
             if (groups > tile_groups)
@@ -743,13 +746,34 @@ int ep7_handheld_render_rows_scratch(const Ep7HandheldGeometry *geometry,
                                               f->y_q4 + roll_offset(tx, f->roll_q14));
                 }
             }
-            merge_tile(stack, phases, dest, stride, x, y, groups, rows, noise_floor, scratch);
+            merge_tile(stack, phases, dest, stride, pitch, x, y, groups, rows, noise_floor, scratch);
             dest += groups * GROUP_BYTES;
         }
     }
     return 1;
 }
 
+
+int ep7_handheld_render_rows_scratch(const Ep7HandheldGeometry *geometry,
+                                     const Ep7HandheldStack *stack, uint8_t *output,
+                                     unsigned first, unsigned last, unsigned noise_floor,
+                                     Ep7HandheldRenderScratch *scratch)
+{
+    return render_window(geometry, stack, output, first, last, noise_floor, scratch, 0, 0);
+}
+
+const Ep7HandheldGeometry ep7_tele_geometry = {
+    5200, 3904, TELE_LEFT, TELE_TOP, TELE_LEFT + TELE_WIDTH, TELE_TOP + TELE_ROWS
+};
+
+int ep7_handheld_tele_rows(const Ep7HandheldStack *stack, uint8_t *strip,
+                           unsigned first, void *scratch)
+{
+    if (!stack || stack->count != 3 || first % TILE_ROWS || first > TELE_ROWS - TILE_ROWS)
+        return 0;
+    return render_window(&ep7_tele_geometry, stack, strip, TELE_TOP + first,
+                         TELE_TOP + first + TILE_ROWS, 22, scratch, TELE_BYTE_OFFSET, TELE_PITCH);
+}
 
 int ep7_handheld_render_rows(const Ep7HandheldGeometry *geometry,
                             const Ep7HandheldStack *stack, uint8_t *output,

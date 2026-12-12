@@ -21,6 +21,8 @@ enum {
     HR_TAKE_3,
     HR_TAKE_4,
     HR_RECORD_ENTER,
+    HR_GROUP_READY,
+    HR_HALF_BEFORE_RAW,
     HR_STAMP_COUNT,
 };
 

@@ -60,6 +60,11 @@ def inspect(candidate, engine):
         mark(12 + i, at)
     mark(10, 100)
     mark(16, 106)
+    mark(17, 110)
+    tick(115)
+    m.shells[0x602C818C] = lambda: m.ret(0)
+    m.word_set(SP + 16, 0x02000100)
+    m.replay(0x602C805F, mid=True, stop=(0x602C8064,))
     mark(1, 120)
     mark(2, 130)
     helper('alignment', 0, 13, 9, 8, 9)
@@ -125,7 +130,8 @@ def inspect(candidate, engine):
                     rec_to_ready_boundary_ticks='2760', used_frame_mask='11', worker_cpus='3',
                     native_file_status='0', body_status_code='27', matched_2='9', phase_2='8',
                     rec_to_take1_ticks='11', rec_to_take4_ticks='90', local_2='9',
-                    rec_to_first_record_job_ticks='106')
+                    rec_to_first_record_job_ticks='106', rec_to_group_ready_ticks='110',
+                    group_to_raw_ticks='10', rec_to_early_half_press_ticks='115')
     require(all(result[name] == value for name, value in expected.items()), 'CSV stage timing or ownership differs')
 
     m.word_set(sym('_ep7hr_press_tick'), (start + 6500) & 0xffffffff)

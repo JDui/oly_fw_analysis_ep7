@@ -8,6 +8,7 @@ uint32_t ep7hr_flash_is_up(void);
 
 enum {
     BRACKET_FRAMES = 5,
+    REC_VIEW_TIME = 19,
     SCENE_PROGRAM = 24,
     FIRST_CURTAIN = 166,
     HDR_COMPOSITE = 600,
@@ -148,6 +149,10 @@ static int selected_single_drive(uint32_t drive)
 static const struct {
     uint16_t id, value;
 } handheld_settings[] = {
+    /* 6088a713 snapshots SID 19 into the native review timer. Suppress
+     * review before that snapshot, not just at the later display check.
+     * The same owner restores the effective value on exit and rollback. */
+    {REC_VIEW_TIME, 0},
     {FIRST_CURTAIN, 0},
     {ELECTRONIC_SHUTTER, 1},
     {CONTINUOUS_SPEED, 2},

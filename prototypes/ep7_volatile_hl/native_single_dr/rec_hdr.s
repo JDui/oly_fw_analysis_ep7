@@ -5,7 +5,9 @@
 .global ep7dr_rec_hdr_press_bridge
 ep7dr_rec_hdr_press_bridge:
  cmp 14,d0
- bne .Lstock_key
+ beq .Lcheck_key
+ jmp .Lstock_key
+.Lcheck_key:
  mov d1,(28,sp)
  mov a1,a2
  mov (a2),d0
@@ -13,12 +15,29 @@ ep7dr_rec_hdr_press_bridge:
  mov (4,a2),d0
  mov d0,(8,sp)
  call ep7rec_native_normalize_key,[d2],4
+.ifdef ep7hr_ael_enabled
+ /* AEL/AFL (key 15, SID 47) uses events 2e..31. These are also
+  * wrappers for other keys, so prefer the normalized payload. */
+ cmp 0,d0
+ bne .Lnormalized
+ mov (a2),d0
+.Lnormalized:
+ cmp 0x0100002e,d0
+ bcs .Lcheck_rec
+ cmp 0x01000031,d0
+ bhi .Lrestore_stock_key
+ cmp 0x0100002e,d0
+ bne .Lkey_consumed
+ bra .Lpress
+.Lcheck_rec:
+.endif
  cmp 0x01000006,d0
  bcs .Lrestore_stock_key
  cmp 0x01000009,d0
  bhi .Lrestore_stock_key
  cmp 0x01000006,d0
  bne .Lkey_consumed
+.Lpress:
  mov 1,d0
  mov d0,(_ep7rec_status)
  mov 40,d0

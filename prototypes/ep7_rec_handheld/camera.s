@@ -4,6 +4,53 @@
  */
 .text
 
+/* Finish the first bank recall before resetting digital telephoto. This
+ * latch lives in boot-cleared RAM, outside the per-burst state. Consume it
+ * even on a normal 1x start so later mode changes leave the user's choice
+ * alone. The stock epilogue discards D0 and restores all saved registers. */
+.section .bss
+.balign 4
+.Lzoom_checked:
+    .space 4
+.text
+.global ep7dr_hr_session_finish_bridge
+ep7dr_hr_session_finish_bridge:
+    call ep7hr_stock_session_finish,[],4
+    mov (0xa272e420),d0
+    btst 4,d0
+    beq .Lzoom_done
+    mov (.Lzoom_checked),d0
+    cmp 0,d0
+    bne .Lzoom_done
+    mov (0x62253598),a0
+    cmp 0,a0
+    beq .Lzoom_done
+    call ep7rec_native_settings_inhibit,[],0
+    cmp 0,d0
+    bne .Lzoom_done
+    mov 1,d0
+    mov d0,(.Lzoom_checked)
+    mov 34,d0
+    call ep7rec_native_get,[],4
+    cmp 1,d0
+    beq .Lzoom_reset
+    /* A shooting mode can temporarily mask a saved ON setting. */
+    mov 34,d0
+    call ep7hr_stock_requested,[],4
+    cmp 1,d0
+    bne .Lzoom_done
+.Lzoom_reset:
+    /* Update requested and effective values together, including the
+     * dependent percentage normally derived by 602b4d18. */
+    mov 34,d0
+    clr d1
+    call ep7hr_stock_set_value,[d2,d3],12
+    mov 33,d0
+    mov 100,d1
+    call ep7hr_stock_set_value,[d2,d3],12
+.Lzoom_done:
+    jmp ep7hr_session_resume
+
 /* Mid-function hooks must also preserve live caller registers and MDR. */
 .macro save_volatile
     add -32,sp
@@ -14,6 +61,90 @@
     mov mdr,d1
     mov d1,(28,sp)
 .endm
+
+/* The JPEG subjob has now restored the selected size, even for RAW+JPEG.
+ * Keep the override private to this invocation, including error returns. */
+.global ep7dr_hr_jpeg_job_bridge
+ep7dr_hr_jpeg_job_bridge:
+    add -20,sp
+    mov a3,d0
+    mov sp,a0
+    add 16,a0
+    mov a0,d1
+    call _ep7hr_jpeg_size,[],0
+    mov d0,(12,sp)
+    mov a3,a0
+    call ep7hr_stock_jpeg_job,[d2,d3,a2,a3],40
+    mov (12,sp),a1
+    cmp 0,a1
+    beq 1f
+    movhu (16,sp),d1
+    movhu d1,(a1)
+1:
+    add 20,sp
+    jmp ep7hr_jpeg_job_resume
+
+/* 603f0d71 is the sole caller of the still ORF worker. Keep its private
+ * crop context at +12 above the native 120-byte frame, through compression,
+ * fallback copy and header generation. All exits retire the temporary pool. */
+.global ep7dr_hr_orf_job_bridge
+ep7dr_hr_orf_job_bridge:
+    add -28,sp
+    clr d0
+    mov d0,(12,sp)
+    mov d0,(16,sp)
+    call ep7hr_stock_orf_job,[d2,d3,a2,a3],120
+    mov (12,sp),d0
+    cmp 0,d0
+    beq 1f
+    call _ep7hr_pool_put,[],0
+1:
+    add 28,sp
+    jmp ep7hr_orf_job_resume
+
+.global ep7dr_hr_orf_start_bridge
+ep7dr_hr_orf_start_bridge:
+    mov a0,d1
+    mov sp,a0
+    mov a0,d0
+    add 132,d0
+    add -16,sp
+    mov a3,(12,sp)
+    call _ep7crop_prepare,[],0
+    add 16,sp
+    mov (12,sp),a0
+    call ep7hr_stock_compress,[d2,d3,a2],16
+    jmp ep7hr_orf_start_resume
+
+.global ep7dr_hr_orf_header_bridge
+ep7dr_hr_orf_header_bridge:
+    /* 603f1052 adds 16 and 603f10a7 reserves another 948 bytes. */
+    mov a0,d1
+    mov sp,a0
+    mov a0,d0
+    add 1096,d0
+    add -16,sp
+    mov a1,(12,sp)
+    call _ep7crop_header,[],0
+    add 16,sp
+    jmp ep7hr_orf_header_resume
+
+.global _ep7crop_serialize
+_ep7crop_serialize:
+    mov d0,a0
+    mov d1,a1
+    add -4,sp
+    call ep7hr_stock_orf_serialize,[d2,d3,a2,a3],48
+    ret [],4
+
+.global _ep7crop_copy
+_ep7crop_copy:
+    mov d0,a0
+    mov d1,a1
+    mov (12,sp),d0
+    add -4,sp
+    call ep7hr_stock_memcpy,[d2,d3,a2,a3],28
+    ret [],4
 
 .macro restore_volatile
     mov (28,sp),d1
